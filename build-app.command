@@ -20,6 +20,11 @@ KEYCHAIN="$HOME/Library/Keychains/login.keychain-db"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cp build/Editally-bin "$APP/Contents/MacOS/Editally"
   cp Resources/Info.plist "$APP/Contents/Info.plist"
+  # Custom monochrome menu-bar icons, if any (see Resources/MenuBarIcons/README.md).
+  if ls Resources/MenuBarIcons/*.png Resources/MenuBarIcons/*.pdf >/dev/null 2>&1; then
+    mkdir -p "$APP/Contents/Resources/MenuBarIcons"
+    cp Resources/MenuBarIcons/*.png Resources/MenuBarIcons/*.pdf "$APP/Contents/Resources/MenuBarIcons/" 2>/dev/null
+  fi
 
   # A stable local signing identity keeps macOS's Accessibility permission across rebuilds.
   # Created once; macOS asks for your login password to trust it for code signing.

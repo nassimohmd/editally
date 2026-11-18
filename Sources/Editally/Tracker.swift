@@ -26,16 +26,39 @@ final class Tracker: ObservableObject {
     @Published private(set) var errorMessage: String?
     /// Bumped whenever stored data changes, so open windows reload.
     @Published private(set) var dataVersion = 0
-    @Published var isPaused = false { didSet { if isPaused { closeSession() }; refresh() } }
+    @Published var isPaused = false { didSet { tick() } }
+    /// The app whose time is being counted, or the enabled editor in front. Drives the menu-bar icon.
+    @Published private(set) var iconEditor: Editor?
+    /// Name of what's in front while a switch waits out the minimum session length.
+    @Published private(set) var switchingTo: String?
+    /// One quiet line explaining why detection isn't working, if we know.
+    @Published private(set) var diagnostic: Diagnostic?
+
+    struct Diagnostic: Equatable {
+        var message: String
+        var fixesWithAccessibility: Bool
+    }
 
     enum Status: Equatable { case waiting, noProject, tracking, idle, locked, paused }
 
     let interval: TimeInterval = 5
     /// Sessions shorter than this are dropped (a quick click through an editor).
-    let minimumSession: TimeInterval = 10
+    let discardShorterThan: TimeInterval = 10
+    /// How long an editor may sit with no project (Resolve's Project Manager flashing up,
+    /// a project loading) before the session ends.
+    let noProjectGrace: TimeInterval = 15
+
+    private struct Target: Equatable {
+        var editor: Editor
+        var key: String
+        var name: String
+    }
 
     private(set) var store: Store?
-    private var openSession: (id: Int64, editor: Editor, key: String, start: Date)?
+    private var openSession: (id: Int64, target: Target, start: Date)?
+    /// Something other than the open session is in front, since `since`. `target` is nil
+    /// when an editor is in front with no project open.
+    private var pending: (target: Target?, since: Date)?
     private var lastTick = Date.distantPast
     private var screenLocked = false
     private var timer: Timer?
@@ -50,6 +73,25 @@ final class Tracker: ObservableObject {
     var menuBarDisplay: MenuBarDisplay {
         get { MenuBarDisplay(rawValue: UserDefaults.standard.string(forKey: "menuBarDisplay") ?? "") ?? .todayTotal }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "menuBarDisplay"); objectWillChange.send() }
+    }
+
+    /// When you switch to another app or project, it must stay in front this long before a
+    /// new session starts. Shorter visits stay in the current session. 0 switches at once.
+    var minimumSessionLength: TimeInterval {
+        get { UserDefaults.standard.object(forKey: "minimumSessionLength") as? Double ?? 180 }
+        set { UserDefaults.standard.set(newValue, forKey: "minimumSessionLength"); objectWillChange.send() }
+    }
+
+    func isEnabled(_ editor: Editor) -> Bool {
+        !(UserDefaults.standard.stringArray(forKey: "disabledEditors") ?? []).contains(editor.rawValue)
+    }
+
+    func setEnabled(_ editor: Editor, _ enabled: Bool) {
+        var disabled = Set(UserDefaults.standard.stringArray(forKey: "disabledEditors") ?? [])
+        if enabled { disabled.remove(editor.rawValue) } else { disabled.insert(editor.rawValue) }
+        UserDefaults.standard.set(disabled.sorted(), forKey: "disabledEditors")
+        objectWillChange.send()
+        tick()
     }
 
     /// Daily goal in hours; 0 means off.
@@ -97,53 +139,120 @@ final class Tracker: ObservableObject {
         accessibilityTrusted = Detector.accessibilityTrusted(prompt: false)
         defer { lastTick = now; refresh() }
 
-        if isPaused { closeSession(); status = .paused; current = nil; return }
+        if isPaused { closeSession(); status = .paused; current = nil; diagnostic = nil; return }
         if screenLocked { closeSession(); status = .locked; return }
 
-        guard let detection = Detector.detectFrontmost() else {
+        let front = Detector.detectFrontmost()
+        diagnostic = makeDiagnostic(front)
+        guard let detection = front, isEnabled(detection.editor) else {
             closeSession(); current = nil; status = .waiting; return
         }
         current = detection
 
-        guard var project = detection.project else {
-            // Editor open but no project (Project Manager, home screen): nothing is recorded.
-            closeSession(); status = .noProject; return
+        var target: Target?
+        if var project = detection.project {
+            // A name-only detection reuses the existing project with that name, so one project doesn't split in two.
+            if project.nameOnly, let known = store?.findProjectKey(editor: detection.editor.rawValue, name: project.name) {
+                project.key = known
+            }
+            target = Target(editor: detection.editor, key: project.key, name: project.name)
         }
-        // A name-only detection reuses the existing project with that name, so one project doesn't split in two.
-        if project.nameOnly, let known = store?.findProjectKey(editor: detection.editor.rawValue, name: project.name) {
-            project.key = known
-        }
+
+        // Editor open but no project (Project Manager, home screen) and nothing running: nothing is recorded.
+        if target == nil && openSession == nil { status = .noProject; return }
 
         let idle = Detector.idleSeconds()
         if idle >= idleThreshold {
-            if let open = openSession {   // trim back to the last input
+            if let open = openSession, pending == nil {   // trim back to the last input
                 store?.extendSession(id: open.id, to: max(open.start, now.addingTimeInterval(-idle)))
             }
             closeSession(); status = .idle; return
         }
 
-        status = .tracking
-        let continuous = now.timeIntervalSince(lastTick) < interval * 3
-        if let open = openSession, open.editor == detection.editor, open.key == project.key, continuous {
+        // A long gap between checks (sleep, a stall) ends the session.
+        if openSession != nil && now.timeIntervalSince(lastTick) >= interval * 3 { closeSession() }
+
+        guard let open = openSession else {
+            if let target { start(target, at: now) }
+            status = .tracking
+            return
+        }
+
+        if target == open.target {
+            // Still on the same project, or back from a short visit elsewhere: carry on.
             store?.extendSession(id: open.id, to: now)
-        } else {
+            pending = nil
+            status = .tracking
+            return
+        }
+
+        // Something else is in front. Wait before acting, so a quick look doesn't split the session.
+        if pending == nil || pending?.target != target { pending = (target, now) }
+        let since = pending?.since ?? now
+        let held = now.timeIntervalSince(since)
+
+        if let target {
+            guard held >= minimumSessionLength else { status = .tracking; return }
+            // The switch held: the new session gets the time since the switch.
+            store?.extendSession(id: open.id, to: max(open.start, since))
             closeSession()
-            if let id = store?.startSession(editor: detection.editor.rawValue, projectKey: project.key,
-                                            projectName: project.name, at: now) {
-                openSession = (id, detection.editor, project.key, now)
-            }
+            start(target, at: since)
+            if let id = openSession?.id { store?.extendSession(id: id, to: now) }
+            status = .tracking
+        } else {
+            guard held >= noProjectGrace else { status = .tracking; return }
+            store?.extendSession(id: open.id, to: max(open.start, since))
+            closeSession()
+            status = .noProject
+        }
+    }
+
+    private func start(_ target: Target, at date: Date) {
+        if let id = store?.startSession(editor: target.editor.rawValue, projectKey: target.key,
+                                        projectName: target.name, at: date) {
+            openSession = (id, target, date)
         }
     }
 
     func closeSession() {
+        pending = nil
         guard openSession != nil else { return }
         openSession = nil
-        store?.pruneShortSessions(minimum: minimumSession, before: Date())
+        store?.pruneShortSessions(minimum: discardShorterThan, before: Date())
+    }
+
+    private func updateIndicators() {
+        iconEditor = openSession?.target.editor ?? current?.editor
+        if let pending, openSession != nil, let target = pending.target {
+            switchingTo = "\(target.name) · \(target.editor.shortName)"
+        } else {
+            switchingTo = nil
+        }
+    }
+
+    private func makeDiagnostic(_ detection: Detection?) -> Diagnostic? {
+        if let detection {
+            if !isEnabled(detection.editor) {
+                return Diagnostic(message: "\(detection.editor.shortName) tracking is off in Settings", fixesWithAccessibility: false)
+            }
+            if let problem = detection.problem {
+                return Diagnostic(message: problem, fixesWithAccessibility: !accessibilityTrusted)
+            }
+        }
+        if !accessibilityTrusted {
+            let blocked = Editor.allCases.filter { $0.needsAccessibility && $0.isInstalled && isEnabled($0) }
+            if !blocked.isEmpty {
+                let names = blocked.map(\.shortName).joined(separator: " and ")
+                return Diagnostic(message: "Accessibility is off, so \(names) can't be read", fixesWithAccessibility: true)
+            }
+        }
+        return nil
     }
 
     // MARK: Totals
 
     func refresh() {
+        updateIndicators()
         guard let store else { return }
         let cal = Calendar.current
         let now = Date()
@@ -165,13 +274,13 @@ final class Tracker: ObservableObject {
     /// Today's time on the project being tracked right now.
     var currentProjectToday: TimeInterval? {
         guard status == .tracking, let open = openSession, let store else { return nil }
-        let key = store.effectiveKey(for: open.key)
+        let key = store.effectiveKey(for: open.target.key)
         return todayTotals.first(where: { $0.key == key })?.seconds
     }
 
     var currentProjectName: String? {
         guard let open = openSession else { return current?.project?.name }
-        let key = store?.effectiveKey(for: open.key) ?? open.key
+        let key = store?.effectiveKey(for: open.target.key) ?? open.target.key
         return todayTotals.first(where: { $0.key == key })?.name ?? current?.project?.name
     }
 

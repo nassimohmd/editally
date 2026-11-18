@@ -14,6 +14,8 @@
 - **Works with free DaVinci Resolve.** Editally reads which project database Resolve has open, so it needs no scripting API and no Studio licence.
 - **Ignores idle time.** After a few minutes without keyboard or mouse input (2–30 min, your choice) the clock stops, and locking the screen stops it at once.
 - **Lets you tidy up.** Rename, merge, split and archive projects, and add, edit or delete sessions. Renames and merges never delete time.
+- **Dashboard** for today, this week, this month or all time: total time, a projects donut with a breakdown, an activity chart (by hour, day or month), peak day and daily average.
+- **Compact menu bar.** Today's total shows as `2h` by default; choose full (`2h 05m`), decimal (`2.1h`) or icon only.
 - **Optional daily goal**, shown as progress in the menu.
 - **CSV export** of every session.
 

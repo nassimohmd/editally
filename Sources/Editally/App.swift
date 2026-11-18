@@ -23,7 +23,7 @@ struct EditallyApp: App {
         Window("Editally", id: "manage") {
             ManageView().environmentObject(tracker)
         }
-        .defaultSize(width: 780, height: 540)
+        .defaultSize(width: 820, height: 620)
     }
 }
 
@@ -59,7 +59,7 @@ struct MenuView: View {
             Toggle("Pause tracking", isOn: $tracker.isPaused).toggleStyle(.switch).controlSize(.small)
 
             HStack {
-                Button("Projects & sessions…") {
+                Button("Dashboard…") {
                     NSApp.activate(ignoringOtherApps: true)
                     openWindow(id: "manage")
                 }
@@ -163,6 +163,7 @@ struct MenuView: View {
 struct ManageView: View {
     var body: some View {
         TabView {
+            DashboardView().tabItem { Text("Dashboard") }
             ProjectsView().tabItem { Text("Projects") }
             SessionsView().tabItem { Text("Sessions") }
             SettingsView().tabItem { Text("Settings") }
@@ -522,7 +523,7 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Menu bar") {
-                Picker("Show", selection: Binding(
+                Picker("Today's total", selection: Binding(
                     get: { tracker.menuBarDisplay }, set: { tracker.menuBarDisplay = $0 })) {
                     ForEach(MenuBarDisplay.allCases) { Text($0.label).tag($0) }
                 }

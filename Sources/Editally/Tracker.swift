@@ -2,14 +2,16 @@ import AppKit
 import Combine
 import ServiceManagement
 
+/// How today's total appears next to the menu-bar icon.
 enum MenuBarDisplay: String, CaseIterable, Identifiable {
-    case todayTotal, currentProject, iconOnly
+    case rounded, full, decimal, off
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .todayTotal: return "Today's total"
-        case .currentProject: return "Current project's time today"
-        case .iconOnly: return "Icon only"
+        case .rounded: return "Rounded (2h)"
+        case .full: return "Full (2h 05m)"
+        case .decimal: return "Decimal (2.1h)"
+        case .off: return "Off (icon only)"
         }
     }
 }
@@ -71,8 +73,12 @@ final class Tracker: ObservableObject {
     }
 
     var menuBarDisplay: MenuBarDisplay {
-        get { MenuBarDisplay(rawValue: UserDefaults.standard.string(forKey: "menuBarDisplay") ?? "") ?? .todayTotal }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: "menuBarDisplay"); objectWillChange.send() }
+        get {
+            if let raw = UserDefaults.standard.string(forKey: "menuBarStyle"), let style = MenuBarDisplay(rawValue: raw) { return style }
+            // Earlier versions: keep "Icon only"; everything else moves to the new default.
+            return UserDefaults.standard.string(forKey: "menuBarDisplay") == "iconOnly" ? .off : .rounded
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: "menuBarStyle"); objectWillChange.send() }
     }
 
     /// When you switch to another app or project, it must stay in front this long before a
@@ -271,13 +277,6 @@ final class Tracker: ObservableObject {
     var todaySeconds: TimeInterval { todayTotals.reduce(0) { $0 + $1.seconds } }
     var weekSeconds: TimeInterval { weekTotals.reduce(0) { $0 + $1.seconds } }
 
-    /// Today's time on the project being tracked right now.
-    var currentProjectToday: TimeInterval? {
-        guard status == .tracking, let open = openSession, let store else { return nil }
-        let key = store.effectiveKey(for: open.target.key)
-        return todayTotals.first(where: { $0.key == key })?.seconds
-    }
-
     var currentProjectName: String? {
         guard let open = openSession else { return current?.project?.name }
         let key = store?.effectiveKey(for: open.target.key) ?? open.target.key
@@ -285,12 +284,15 @@ final class Tracker: ObservableObject {
     }
 
     var menuBarText: String? {
+        let secs = todaySeconds
+        guard secs >= 60 else { return nil }
         switch menuBarDisplay {
-        case .iconOnly: return nil
-        case .todayTotal: return todaySeconds >= 60 ? formatDuration(todaySeconds) : nil
-        case .currentProject:
-            if let secs = currentProjectToday { return formatDuration(secs) }
-            return todaySeconds >= 60 ? formatDuration(todaySeconds) : nil
+        case .off: return nil
+        case .full: return formatDuration(secs)
+        case .decimal: return String(format: "%.1fh", secs / 3600)
+        case .rounded:
+            // Rounds down, so it never overstates: 45m, then 1h, 2h, 3h…
+            return secs < 3600 ? "\(Int(secs / 60))m" : "\(Int(secs / 3600))h"
         }
     }
 

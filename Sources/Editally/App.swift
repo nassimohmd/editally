@@ -10,7 +10,11 @@ struct EditallyApp: App {
             MenuView().environmentObject(tracker)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: tracker.status == .tracking ? "record.circle" : "film")
+                if let editor = tracker.iconEditor {
+                    Image(nsImage: MenuBarIcon.image(for: editor, active: tracker.status == .tracking))
+                } else {
+                    Image(systemName: "film")
+                }
                 if let text = tracker.menuBarText { Text(text) }
             }
         }
@@ -19,7 +23,7 @@ struct EditallyApp: App {
         Window("Editally", id: "manage") {
             ManageView().environmentObject(tracker)
         }
-        .defaultSize(width: 780, height: 540)
+        .defaultSize(width: 820, height: 620)
     }
 }
 
@@ -33,15 +37,17 @@ struct MenuView: View {
         VStack(alignment: .leading, spacing: 12) {
             statusRow
 
-            if !tracker.accessibilityTrusted {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Allow Accessibility so Premiere and After Effects projects can be detected. Resolve works without it.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Open Accessibility settings") { tracker.openAccessibilitySettings() }
+            if let diagnostic = tracker.diagnostic {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Image(systemName: "exclamationmark.circle")
+                    Text(diagnostic.message).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if diagnostic.fixesWithAccessibility {
+                        Button("Fix") { tracker.openAccessibilitySettings() }.buttonStyle(.link)
+                    }
                 }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+                .font(.caption)
+                .foregroundStyle(.secondary)
             }
 
             Divider()
@@ -53,7 +59,7 @@ struct MenuView: View {
             Toggle("Pause tracking", isOn: $tracker.isPaused).toggleStyle(.switch).controlSize(.small)
 
             HStack {
-                Button("Projects & sessions…") {
+                Button("Dashboard…") {
                     NSApp.activate(ignoringOtherApps: true)
                     openWindow(id: "manage")
                 }
@@ -75,7 +81,7 @@ struct MenuView: View {
             Circle().fill(statusColor).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
                 Text(statusTitle).font(.headline).lineLimit(1)
-                Text(statusDetail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(statusDetail).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }
     }
@@ -103,12 +109,17 @@ struct MenuView: View {
     private var statusDetail: String {
         let editor = tracker.current?.editor.shortName ?? "editor"
         switch tracker.status {
-        case .tracking: return "Tracking in \(editor)"
+        case .tracking:
+            let tracked = tracker.iconEditor?.shortName ?? editor
+            if let next = tracker.switchingTo {
+                return "Still counting \(tracked); \(next) counts after \(formatHold(tracker.minimumSessionLength))"
+            }
+            return "Tracking in \(tracked)"
         case .noProject: return "\(editor) is open; nothing is recorded until a project is"
         case .idle: return "No input for \(Int(tracker.idleThreshold / 60)) min, not counting"
         case .locked: return "Not counting while the Mac is locked"
         case .paused: return "Nothing is being recorded"
-        case .waiting: return "Open Resolve, Premiere or After Effects"
+        case .waiting: return "Open a supported editor"
         }
     }
 
@@ -152,6 +163,7 @@ struct MenuView: View {
 struct ManageView: View {
     var body: some View {
         TabView {
+            DashboardView().tabItem { Text("Dashboard") }
             ProjectsView().tabItem { Text("Projects") }
             SessionsView().tabItem { Text("Sessions") }
             SettingsView().tabItem { Text("Settings") }
@@ -251,6 +263,7 @@ struct ProjectsView: View {
             return hint.map { "Resolve project library › \($0)" } ?? "Resolve project library"
         }
         if p.key.hasPrefix("/") { return (p.key as NSString).abbreviatingWithTildeInPath }
+        if p.key.hasPrefix("app:") { return "Time in the app" }
         return "Detected by name only"
     }
 
@@ -482,11 +495,35 @@ struct SettingsView: View {
                     set: { tracker.idleThreshold = TimeInterval($0 * 60) })) {
                     ForEach([2, 5, 10, 15, 30], id: \.self) { Text("\($0) min").tag($0) }
                 }
+                Picker("Minimum session length", selection: Binding(
+                    get: { tracker.minimumSessionLength }, set: { tracker.minimumSessionLength = $0 })) {
+                    ForEach([0.0, 30, 60, 120, 180, 300, 600], id: \.self) { Text(formatHold($0)).tag($0) }
+                }
+                Text("When you switch to another app or project, it has to stay in front this long before a new session starts. Shorter visits stay in the current session.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Launch at login", isOn: Binding(
                     get: { tracker.launchAtLogin }, set: { tracker.launchAtLogin = $0 }))
             }
+            Section {
+                ForEach(Editor.allCases) { editor in
+                    Toggle(isOn: Binding(get: { tracker.isEnabled(editor) },
+                                         set: { tracker.setEnabled(editor, $0) })) {
+                        HStack {
+                            Text(editor.rawValue)
+                            if !editor.isInstalled {
+                                Text("not installed").font(.caption).foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("Apps")
+            } footer: {
+                Text("Photoshop and Lightroom are tracked as time in the app, not per file.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section("Menu bar") {
-                Picker("Show", selection: Binding(
+                Picker("Today's total", selection: Binding(
                     get: { tracker.menuBarDisplay }, set: { tracker.menuBarDisplay = $0 })) {
                     ForEach(MenuBarDisplay.allCases) { Text($0.label).tag($0) }
                 }
@@ -513,4 +550,11 @@ struct SettingsView: View {
         }
         .formStyle(.grouped)
     }
+}
+
+/// "Off", "30 sec", "3 min".
+func formatHold(_ seconds: TimeInterval) -> String {
+    if seconds <= 0 { return "Off" }
+    if seconds < 60 { return "\(Int(seconds)) sec" }
+    return "\(Int(seconds / 60)) min"
 }

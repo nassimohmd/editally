@@ -1,0 +1,287 @@
+import Foundation
+import SQLite3
+
+/// A project as shown to the user, after renames and merges.
+struct ProjectInfo: Identifiable, Hashable {
+    var id: String { key }
+    var key: String
+    var editor: String
+    var detectedName: String
+    var displayName: String?
+    var archived: Bool
+    var lastSeen: Date
+    var seconds: TimeInterval
+    var mergedCount: Int
+    var name: String { displayName ?? detectedName }
+}
+
+/// Time on one project within a period.
+struct ProjectTotal: Identifiable {
+    var id: String { key }
+    var key: String
+    var name: String
+    var editor: String
+    var archived: Bool
+    var seconds: TimeInterval
+}
+
+/// One session, with the project it currently belongs to.
+struct SessionRow: Identifiable, Hashable {
+    var id: Int64
+    var rawKey: String
+    var projectKey: String
+    var projectName: String
+    var editor: String
+    var start: Date
+    var end: Date
+    var duration: TimeInterval { end.timeIntervalSince(start) }
+}
+
+private let SQLITE_TRANSIENT = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+
+/// Local SQLite store. Everything stays in one file in Application Support.
+///
+/// Sessions keep the raw project key they were recorded with. Renames, merges and
+/// archiving live in the `projects` table, so every tidy-up can be undone.
+final class Store {
+    let url: URL
+    private var db: OpaquePointer?
+
+    /// SQL for the project a session counts towards, after merges.
+    private static let effectiveKey = "COALESCE(p.merged_into, s.project_key)"
+
+    init() throws {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = support.appendingPathComponent("Editally", isDirectory: true)
+        // One-time move of history from the app's working name, EditorTime.
+        let legacy = support.appendingPathComponent("EditorTime", isDirectory: true)
+        if !FileManager.default.fileExists(atPath: dir.path),
+           FileManager.default.fileExists(atPath: legacy.path) {
+            try? FileManager.default.moveItem(at: legacy, to: dir)
+        }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        url = dir.appendingPathComponent("tracker.sqlite")
+        guard sqlite3_open(url.path, &db) == SQLITE_OK else {
+            throw NSError(domain: "Store", code: 1, userInfo: [NSLocalizedDescriptionKey: "Cannot open \(url.path)"])
+        }
+        try exec("""
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE IF NOT EXISTS sessions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                editor TEXT NOT NULL,
+                project_key TEXT NOT NULL,
+                project_name TEXT NOT NULL,
+                start REAL NOT NULL,
+                end REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS sessions_start ON sessions(start);
+            CREATE TABLE IF NOT EXISTS projects (
+                key TEXT PRIMARY KEY,
+                editor TEXT NOT NULL,
+                name TEXT NOT NULL,
+                display_name TEXT,
+                merged_into TEXT,
+                archived INTEGER NOT NULL DEFAULT 0,
+                last_seen REAL NOT NULL DEFAULT 0
+            );
+            INSERT OR IGNORE INTO projects (key, editor, name, last_seen)
+                SELECT project_key, MAX(editor), MAX(project_name), MAX(end) FROM sessions GROUP BY project_key;
+            UPDATE projects SET archived = 1 WHERE key LIKE '%#none';
+            """)
+    }
+
+    deinit { sqlite3_close(db) }
+
+    // MARK: SQLite plumbing
+
+    private func exec(_ sql: String) throws {
+        var err: UnsafeMutablePointer<CChar>?
+        if sqlite3_exec(db, sql, nil, nil, &err) != SQLITE_OK {
+            let msg = err.map { String(cString: $0) } ?? "unknown"
+            sqlite3_free(err)
+            throw NSError(domain: "Store", code: 2, userInfo: [NSLocalizedDescriptionKey: msg])
+        }
+    }
+
+    /// Prepares, binds, steps through rows and finalizes in one go.
+    private func run(_ sql: String, _ args: [Any?] = [], row: ((OpaquePointer?) -> Void)? = nil) {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            NSLog("Editally SQL error: \(String(cString: sqlite3_errmsg(db))) in \(sql)")
+            return
+        }
+        defer { sqlite3_finalize(stmt) }
+        for (i, arg) in args.enumerated() {
+            let idx = Int32(i + 1)
+            switch arg {
+            case let v as String: sqlite3_bind_text(stmt, idx, v, -1, SQLITE_TRANSIENT)
+            case let v as Bool: sqlite3_bind_int64(stmt, idx, v ? 1 : 0)
+            case let v as Date: sqlite3_bind_double(stmt, idx, v.timeIntervalSince1970)
+            case let v as Double: sqlite3_bind_double(stmt, idx, v)
+            case let v as Int64: sqlite3_bind_int64(stmt, idx, v)
+            case let v as Int: sqlite3_bind_int64(stmt, idx, Int64(v))
+            default: sqlite3_bind_null(stmt, idx)
+            }
+        }
+        while sqlite3_step(stmt) == SQLITE_ROW { row?(stmt) }
+    }
+
+    private func text(_ stmt: OpaquePointer?, _ i: Int32) -> String? {
+        guard let c = sqlite3_column_text(stmt, i) else { return nil }
+        return String(cString: c)
+    }
+
+    private func date(_ stmt: OpaquePointer?, _ i: Int32) -> Date {
+        Date(timeIntervalSince1970: sqlite3_column_double(stmt, i))
+    }
+
+    // MARK: Tracking writes
+
+    func startSession(editor: String, projectKey: String, projectName: String, at date: Date) -> Int64 {
+        run("""
+            INSERT INTO projects (key, editor, name, last_seen) VALUES (?, ?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET name = excluded.name, last_seen = excluded.last_seen
+            """, [projectKey, editor, projectName, date])
+        run("INSERT INTO sessions (editor, project_key, project_name, start, end) VALUES (?, ?, ?, ?, ?)",
+            [editor, projectKey, projectName, date, date])
+        return sqlite3_last_insert_rowid(db)
+    }
+
+    func extendSession(id: Int64, to date: Date) {
+        run("UPDATE sessions SET end = ? WHERE id = ?", [date, id])
+    }
+
+    /// Drops sessions shorter than `minimum` seconds (a quick click through an editor).
+    func pruneShortSessions(minimum: TimeInterval, before date: Date) {
+        run("DELETE FROM sessions WHERE (end - start) < ? AND end < ?", [minimum, date])
+    }
+
+    /// For name-only detections: the most recent existing project with this editor and name.
+    func findProjectKey(editor: String, name: String) -> String? {
+        var key: String?
+        run("""
+            SELECT key FROM projects WHERE editor = ? AND (name = ? OR display_name = ?)
+            AND key NOT LIKE 'resolve-title:%' AND key NOT LIKE 'prproj:%' AND key NOT LIKE 'aep:%'
+            ORDER BY last_seen DESC LIMIT 1
+            """, [editor, name, name]) { key = self.text($0, 0) }
+        return key
+    }
+
+    /// The project a raw key counts towards after merges.
+    func effectiveKey(for raw: String) -> String {
+        var key = raw
+        run("SELECT merged_into FROM projects WHERE key = ? AND merged_into IS NOT NULL", [raw]) { key = self.text($0, 0) ?? raw }
+        return key
+    }
+
+    // MARK: Totals
+
+    func totals(since: Date) -> [ProjectTotal] {
+        var rows: [ProjectTotal] = []
+        run("""
+            SELECT t.k, COALESCE(pr.display_name, pr.name, t.fallback), COALESCE(pr.editor, t.editor),
+                   COALESCE(pr.archived, 0), t.secs
+            FROM (
+                SELECT \(Self.effectiveKey) AS k, MAX(s.project_name) AS fallback, MAX(s.editor) AS editor,
+                       SUM(s.end - MAX(s.start, ?1)) AS secs
+                FROM sessions s LEFT JOIN projects p ON p.key = s.project_key
+                WHERE s.end > ?1 GROUP BY k
+            ) t LEFT JOIN projects pr ON pr.key = t.k
+            ORDER BY t.secs DESC
+            """, [since]) { st in
+            rows.append(ProjectTotal(key: self.text(st, 0) ?? "", name: self.text(st, 1) ?? "?",
+                                     editor: self.text(st, 2) ?? "", archived: sqlite3_column_int(st, 3) != 0,
+                                     seconds: sqlite3_column_double(st, 4)))
+        }
+        return rows
+    }
+
+    // MARK: Projects
+
+    func projects() -> [ProjectInfo] {
+        var rows: [ProjectInfo] = []
+        run("""
+            SELECT pr.key, pr.editor, pr.name, pr.display_name, pr.archived, pr.last_seen,
+                   COALESCE((SELECT SUM(s.end - s.start) FROM sessions s LEFT JOIN projects p ON p.key = s.project_key
+                             WHERE \(Self.effectiveKey) = pr.key), 0),
+                   (SELECT COUNT(*) FROM projects c WHERE c.merged_into = pr.key)
+            FROM projects pr WHERE pr.merged_into IS NULL ORDER BY pr.last_seen DESC
+            """) { st in
+            rows.append(ProjectInfo(key: self.text(st, 0) ?? "", editor: self.text(st, 1) ?? "",
+                                    detectedName: self.text(st, 2) ?? "", displayName: self.text(st, 3),
+                                    archived: sqlite3_column_int(st, 4) != 0, lastSeen: self.date(st, 5),
+                                    seconds: sqlite3_column_double(st, 6), mergedCount: Int(sqlite3_column_int(st, 7))))
+        }
+        return rows
+    }
+
+    func rename(key: String, to name: String?) {
+        let trimmed = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        run("UPDATE projects SET display_name = ? WHERE key = ?", [(trimmed?.isEmpty ?? true) ? nil : trimmed, key])
+    }
+
+    /// Merges `sources` (and anything already merged into them) into `target`.
+    func merge(_ sources: [String], into target: String) {
+        for source in sources where source != target {
+            run("UPDATE projects SET merged_into = ? WHERE key = ? OR merged_into = ?", [target, source, source])
+        }
+        run("UPDATE projects SET merged_into = NULL WHERE key = ?", [target])
+    }
+
+    /// Undoes merges into `key`.
+    func split(_ key: String) {
+        run("UPDATE projects SET merged_into = NULL WHERE merged_into = ?", [key])
+    }
+
+    func setArchived(_ keys: [String], _ archived: Bool) {
+        for key in keys { run("UPDATE projects SET archived = ? WHERE key = ?", [archived, key]) }
+    }
+
+    // MARK: Sessions
+
+    func sessions(from: Date, to: Date) -> [SessionRow] {
+        var rows: [SessionRow] = []
+        run("""
+            SELECT s.id, s.project_key, \(Self.effectiveKey) AS k, s.editor, s.start, s.end,
+                   COALESCE((SELECT COALESCE(t.display_name, t.name) FROM projects t WHERE t.key = \(Self.effectiveKey)), s.project_name)
+            FROM sessions s LEFT JOIN projects p ON p.key = s.project_key
+            WHERE s.end > ? AND s.start < ? ORDER BY s.start
+            """, [from, to]) { st in
+            rows.append(SessionRow(id: sqlite3_column_int64(st, 0), rawKey: self.text(st, 1) ?? "",
+                                   projectKey: self.text(st, 2) ?? "", projectName: self.text(st, 6) ?? "?",
+                                   editor: self.text(st, 3) ?? "", start: self.date(st, 4), end: self.date(st, 5)))
+        }
+        return rows
+    }
+
+    /// Adds a session by hand (time you forgot to track).
+    func addSession(project: ProjectInfo, start: Date, end: Date) {
+        run("INSERT INTO sessions (editor, project_key, project_name, start, end) VALUES (?, ?, ?, ?, ?)",
+            [project.editor, project.key, project.detectedName, start, end])
+    }
+
+    func updateSession(id: Int64, project: ProjectInfo, start: Date, end: Date) {
+        run("UPDATE sessions SET editor = ?, project_key = ?, project_name = ?, start = ?, end = ? WHERE id = ?",
+            [project.editor, project.key, project.detectedName, start, end, id])
+    }
+
+    func deleteSession(id: Int64) {
+        run("DELETE FROM sessions WHERE id = ?", [id])
+    }
+
+    // MARK: Export
+
+    func exportCSV(to url: URL) throws {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        iso.timeZone = .current
+        func esc(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
+        var lines = ["editor,project,project_path,start,end,minutes"]
+        for s in sessions(from: .distantPast, to: .distantFuture) {
+            lines.append([esc(s.editor), esc(s.projectName), esc(s.projectKey),
+                          iso.string(from: s.start), iso.string(from: s.end),
+                          String(format: "%.1f", s.duration / 60)].joined(separator: ","))
+        }
+        try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+}

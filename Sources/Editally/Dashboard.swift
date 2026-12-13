@@ -132,10 +132,15 @@ enum DashboardPalette {
     ]
     static let other = dynamic(light: 0xb4b3ad, dark: 0x5f5e5a)
     static let bar = series[0]
+    /// The lighter top of the activity bars' gradient.
+    static let barTop = dynamic(light: 0x5b9cf0, dark: 0x6fadf7)
+
+    /// Card surfaces: white on the light window, near-black widgets in dark mode.
+    static let card = dynamic(light: 0xffffff, dark: 0x1c1c1e)
 
     static func color(forRank rank: Int) -> Color { rank < series.count ? series[rank] : other }
 
-    private static func dynamic(light: Int, dark: Int) -> Color {
+    static func dynamic(light: Int, dark: Int) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let hex = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
             return NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
@@ -148,7 +153,7 @@ enum DashboardPalette {
 //
 // Liquid Glass keeps glass for the control layer: the period switcher at the top is a
 // standard segmented control, which macOS 26 renders in glass on its own. The content
-// below sits on plain, softly tinted cards, so glass is never stacked on glass.
+// below sits on solid, widget-like cards, so glass is never stacked on glass.
 
 struct DashboardUI {
     var period: DashboardPeriod = .week
@@ -168,6 +173,7 @@ struct DashboardView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .controlSize(.large)
             .frame(maxWidth: 420)
 
             ScrollView {
@@ -179,12 +185,16 @@ struct DashboardView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.bottom, 8)
+                .padding(4)   // room for the cards' shadows
+                .padding(.bottom, 4)
             }
         }
         .padding(.top, 4)
         .onAppear(perform: reload)
-        .onChange(of: s.period) { _ in ui.wrappedValue.hoveredBucket = nil; reload() }
+        .onChange(of: s.period) { _ in
+            ui.wrappedValue.hoveredBucket = nil
+            withAnimation(.easeInOut(duration: 0.3)) { reload() }
+        }
         .onChange(of: tracker.dataVersion) { _ in reload() }
         .onReceive(tracker.$todayTotals) { _ in reload() }   // live while tracking
     }
@@ -195,19 +205,27 @@ struct DashboardView: View {
 
     private var statRow: some View {
         HStack(spacing: 12) {
-            card {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(formatDuration(s.stats.total))
-                        .font(.system(size: 34, weight: .semibold, design: .rounded)).monospacedDigit()
-                    Text("Total \(s.period.label.lowercased())").font(.callout).foregroundStyle(.secondary)
+            card(glow: DashboardPalette.series[0]) {
+                VStack(alignment: .leading, spacing: 6) {
+                    CardLabel(title: "Total \(s.period.label.lowercased())", symbol: "clock.fill",
+                              tint: DashboardPalette.series[0])
+                    DurationText(text: formatDuration(s.stats.total), size: 36)
                 }
             }
-            card { stat(title: s.period == .today ? "Peak hour" : "Peak day", value: peakValue, detail: peakDetail) }
+            card {
+                stat(title: s.period == .today ? "Peak hour" : "Peak day", symbol: "flame.fill",
+                     tint: DashboardPalette.series[1], value: peakValue, detail: peakDetail)
+            }
             if s.period == .today {
-                card { stat(title: "Sessions", value: "\(s.stats.sessionCount)", detail: s.stats.sessionCount == 1 ? "session" : "sessions") }
+                card {
+                    stat(title: "Sessions", symbol: "square.stack.fill", tint: DashboardPalette.series[2],
+                         value: "\(s.stats.sessionCount)",
+                         detail: s.stats.sessionCount == 1 ? "session" : "sessions")
+                }
             } else {
                 card {
-                    stat(title: "Daily avg", value: s.stats.daysWorked > 0 ? formatDuration(s.stats.dailyAverage) : "–",
+                    stat(title: "Daily avg", symbol: "chart.line.uptrend.xyaxis", tint: DashboardPalette.series[2],
+                         value: s.stats.daysWorked > 0 ? formatDuration(s.stats.dailyAverage) : "–",
                          detail: "across \(s.stats.daysWorked) day\(s.stats.daysWorked == 1 ? "" : "s") worked")
                 }
             }
@@ -226,11 +244,11 @@ struct DashboardView: View {
         }
     }
 
-    private func stat(title: String, value: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.callout).foregroundStyle(.secondary)
-            Text(value).font(.system(size: 22, weight: .semibold, design: .rounded)).monospacedDigit()
-            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    private func stat(title: String, symbol: String, tint: Color, value: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CardLabel(title: title, symbol: symbol, tint: tint)
+            DurationText(text: value, size: 24)
+            Text(detail).font(.caption).foregroundColor(.secondary).lineLimit(1)
         }
     }
 
@@ -238,30 +256,47 @@ struct DashboardView: View {
 
     private var projectsCard: some View {
         card {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("Projects").font(.headline)
+            VStack(alignment: .leading, spacing: 16) {
+                CardLabel(title: "Projects", symbol: "chart.pie.fill", tint: DashboardPalette.series[3])
                 if s.stats.projects.isEmpty {
                     emptyText
                 } else {
-                    DonutChart(slices: donutSlices).frame(width: 132, height: 132).frame(maxWidth: .infinity)
-                    VStack(spacing: 7) {
+                    ZStack {
+                        DonutChart(slices: donutSlices)
+                        VStack(spacing: 1) {
+                            DurationText(text: formatDuration(s.stats.total), size: 19)
+                            Text("\(s.stats.projects.count) project\(s.stats.projects.count == 1 ? "" : "s")")
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                    .frame(width: 132, height: 132)
+                    .frame(maxWidth: .infinity)
+
+                    VStack(spacing: 10) {
                         ForEach(Array(s.stats.projects.enumerated()), id: \.element.id) { rank, p in
-                            HStack(spacing: 8) {
-                                Circle().fill(DashboardPalette.color(forRank: rank)).frame(width: 8, height: 8)
-                                VStack(alignment: .leading, spacing: 0) {
-                                    Text(p.name).lineLimit(1).truncationMode(.middle)
-                                    Text(Editor.shortName(for: p.editor)).font(.caption2).foregroundStyle(.secondary)
-                                }
-                                Spacer(minLength: 6)
-                                VStack(alignment: .trailing, spacing: 0) {
-                                    Text(formatDuration(p.seconds)).monospacedDigit()
-                                    Text(percent(p.seconds)).font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-                                }
-                            }
-                            .font(.callout)
+                            projectRow(p, color: DashboardPalette.color(forRank: rank))
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private func projectRow(_ p: DashboardProject, color: Color) -> some View {
+        HStack(spacing: 9) {
+            Capsule().fill(color).frame(width: 4, height: 26)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(p.name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.middle)
+                Text(Editor.shortName(for: p.editor)).font(.caption2).foregroundColor(.secondary)
+            }
+            Spacer(minLength: 6)
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(formatDuration(p.seconds)).font(.callout.weight(.medium)).monospacedDigit()
+                Text(percent(p.seconds))
+                    .font(.system(size: 9.5, weight: .semibold)).monospacedDigit()
+                    .foregroundColor(.secondary)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Capsule().fill(color.opacity(0.16)))
             }
         }
     }
@@ -284,11 +319,15 @@ struct DashboardView: View {
 
     private var activityCard: some View {
         card {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Activity").font(.headline)
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .center) {
+                    CardLabel(title: "Activity", symbol: "chart.bar.fill", tint: DashboardPalette.series[0])
                     Spacer()
-                    Text(hoverLabel).font(.callout).foregroundStyle(.secondary).monospacedDigit()
+                    Text(hoverLabel)
+                        .font(.system(size: 11, weight: .medium)).monospacedDigit()
+                        .foregroundColor(s.hoveredBucket == nil ? .secondary : .primary)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
                 }
                 if s.stats.total == 0 {
                     emptyText.frame(maxWidth: .infinity, minHeight: 200, alignment: .topLeading)
@@ -326,19 +365,34 @@ struct DashboardView: View {
         }
     }
 
+    private var barFill: LinearGradient {
+        LinearGradient(colors: [DashboardPalette.barTop, DashboardPalette.bar], startPoint: .top, endPoint: .bottom)
+    }
+
     private var activityChart: some View {
-        Chart(s.stats.buckets) { b in
-            BarMark(x: .value("Time", b.start, unit: s.period.bucket),
-                    y: .value("Hours", b.seconds / 3600))
-                .foregroundStyle(DashboardPalette.bar)
-                .cornerRadius(3)
-                .opacity(s.hoveredBucket == nil || s.hoveredBucket == b.start ? 1 : 0.35)
+        let unit = s.period.bucket
+        let peakHours = (s.stats.buckets.map(\.seconds).max() ?? 0) / 3600
+        let track = Color.primary.opacity(0.055)
+        let fill = barFill
+        let hovered = s.hoveredBucket
+        return Chart(s.stats.buckets) { b in
+            // A faint full-height track behind every bar, so empty hours and days still read.
+            BarMark(x: .value("Time", b.start, unit: unit), y: .value("Hours", peakHours), stacking: .unstacked)
+                .foregroundStyle(track)
+                .cornerRadius(4)
+            BarMark(x: .value("Time", b.start, unit: unit), y: .value("Hours", b.seconds / 3600), stacking: .unstacked)
+                .foregroundStyle(fill)
+                .cornerRadius(4)
+                .opacity(hovered == nil || hovered == b.start ? 1 : 0.35)
         }
         .chartYAxis {
             AxisMarks(position: .leading) { value in
-                AxisGridLine().foregroundStyle(Color.secondary.opacity(0.18))
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3])).foregroundStyle(Color.secondary.opacity(0.3))
                 AxisValueLabel {
-                    if let h = value.as(Double.self) { Text(h == 0 ? "0" : "\(h.formatted(.number.precision(.fractionLength(0...1))))h") }
+                    if let h = value.as(Double.self) {
+                        Text(h == 0 ? "0" : "\(h.formatted(.number.precision(.fractionLength(0...1))))h")
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
                 }
             }
         }
@@ -380,20 +434,113 @@ struct DashboardView: View {
 
     private var emptyText: some View {
         Text("Nothing tracked \(s.period == .allTime ? "yet" : s.period.label.lowercased())")
-            .font(.callout).foregroundStyle(.secondary)
+            .font(.callout).foregroundColor(.secondary)
     }
 
-    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+    private func card<Content: View>(glow: Color? = nil, @ViewBuilder _ content: () -> Content) -> some View {
         content()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .padding(16)
-            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.primary.opacity(0.045)))
+            .background(CardBackground(glow: glow))
+    }
+}
+
+// MARK: - Card pieces
+
+/// A widget-style card: solid surface, a hairline edge that catches the light at the top,
+/// a soft shadow, and an optional accent glow from the top corner.
+struct CardBackground: View {
+    var glow: Color?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        let dark = scheme == .dark
+        let edge = dark ? [Color.white.opacity(0.13), Color.white.opacity(0.03)]
+                        : [Color.black.opacity(0.08), Color.black.opacity(0.05)]
+        return shape
+            .fill(DashboardPalette.card)
+            .overlay {
+                if let glow {
+                    shape.fill(RadialGradient(colors: [glow.opacity(dark ? 0.28 : 0.12), .clear],
+                                              center: .topLeading, startRadius: 0, endRadius: 240))
+                }
+            }
+            .overlay(shape.strokeBorder(LinearGradient(colors: edge, startPoint: .top, endPoint: .bottom), lineWidth: 1))
+            .shadow(color: .black.opacity(dark ? 0.35 : 0.07), radius: dark ? 10 : 8, x: 0, y: 3)
+    }
+}
+
+/// Small-caps card title with a tinted symbol, like a widget header.
+struct CardLabel: View {
+    var title: String
+    var symbol: String
+    var tint: Color
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: symbol)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundColor(tint)
+            Text(title.uppercased())
+                .font(.system(size: 10.5, weight: .semibold))
+                .tracking(0.7)
+                .foregroundColor(.secondary)
+                .lineLimit(1)
+        }
+    }
+}
+
+/// A duration such as "2h 05m", with the numbers large and the units small and grey.
+struct DurationText: View {
+    var text: String
+    var size: CGFloat
+
+    var body: some View {
+        Self.styled(text, size: size)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .modifier(NumericTransition())
+    }
+
+    static func styled(_ string: String, size: CGFloat) -> Text {
+        func piece(_ run: String, unit: Bool) -> Text {
+            unit
+                ? Text(verbatim: run).font(.system(size: (size * 0.5).rounded(), weight: .semibold, design: .rounded))
+                    .foregroundColor(.secondary)
+                : Text(verbatim: run).font(.system(size: size, weight: .semibold, design: .rounded)).monospacedDigit()
+        }
+        var result = Text(verbatim: "")
+        var run = ""
+        var runIsUnit = false
+        for ch in string {
+            let isUnit = ch.isLetter || ch == " "
+            if !run.isEmpty && isUnit != runIsUnit {
+                result = result + piece(run, unit: runIsUnit)
+                run = ""
+            }
+            run.append(ch)
+            runIsUnit = isUnit
+        }
+        if !run.isEmpty { result = result + piece(run, unit: runIsUnit) }
+        return result
+    }
+}
+
+/// Rolls digits when a number changes, where the system supports it (macOS 14+).
+private struct NumericTransition: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(macOS 14, *) {
+            content.contentTransition(.numericText())
+        } else {
+            content
+        }
     }
 }
 
 // MARK: - Donut
 
-/// A thin donut with a small gap between slices.
+/// A ring with rounded ends on each slice and a faint track behind it.
 struct DonutChart: View {
     struct Slice {
         var value: Double
@@ -401,20 +548,34 @@ struct DonutChart: View {
     }
 
     let slices: [Slice]
-    var lineWidth: CGFloat = 16
+    var lineWidth: CGFloat = 14
 
     var body: some View {
-        let total = slices.reduce(0) { $0 + $1.value }
-        let gap = slices.count > 1 ? 0.006 : 0   // fraction of the circle, about 2pt here
-        ZStack {
-            ForEach(Array(segments(total: total).enumerated()), id: \.offset) { i, seg in
-                Circle()
-                    .trim(from: seg.from + gap, to: max(seg.from + gap, seg.to - gap))
-                    .stroke(slices[i].color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt))
-                    .rotationEffect(.degrees(-90))
+        GeometryReader { geo in
+            let total = slices.reduce(0) { $0 + $1.value }
+            let radius = max(1, (min(geo.size.width, geo.size.height) - lineWidth) / 2)
+            // Room for the round caps plus a 2pt gap, as a fraction of the circumference.
+            let gap = slices.count > 1 ? Double((lineWidth / 2 + 1) / (2 * .pi * radius)) : 0
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.06), lineWidth: lineWidth)
+                ForEach(Array(segments(total: total).enumerated()), id: \.offset) { i, seg in
+                    let range = trimmed(seg, gap: gap)
+                    Circle()
+                        .trim(from: range.from, to: range.to)
+                        .stroke(slices[i].color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
             }
+            .padding(lineWidth / 2)
         }
-        .padding(lineWidth / 2)
+    }
+
+    /// Shrinks a slice to leave a gap; a slice too thin for that shows as a dot.
+    private func trimmed(_ seg: (from: Double, to: Double), gap: Double) -> (from: Double, to: Double) {
+        let from = seg.from + gap, to = seg.to - gap
+        if to > from { return (from, to) }
+        let mid = (seg.from + seg.to) / 2
+        return (mid, mid + 0.0001)
     }
 
     private func segments(total: Double) -> [(from: Double, to: Double)] {

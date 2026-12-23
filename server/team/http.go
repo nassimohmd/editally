@@ -138,7 +138,7 @@ func SyncHandler(s *Store, cfg Config) http.Handler {
 			fail(w, http.StatusBadRequest, "Enter your name.")
 			return
 		}
-		token, isNew, err := s.Join(b.Machine, name)
+		token, isNew, at, err := s.Join(b.Machine, name)
 		if errors.Is(err, ErrRevoked) {
 			fail(w, http.StatusForbidden, "This Mac was removed from the team. Ask whoever runs the server.")
 			return
@@ -147,7 +147,7 @@ func SyncHandler(s *Store, cfg Config) http.Handler {
 			failWith(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"token": token, "new": isNew})
+		writeJSON(w, http.StatusOK, map[string]any{"token": token, "new": isNew, "instance": at.Instance, "syncs": at.Syncs})
 	})
 
 	device := func(h func(w http.ResponseWriter, r *http.Request, id string)) http.HandlerFunc {
@@ -196,11 +196,12 @@ func SyncHandler(s *Store, cfg Config) http.Handler {
 				entries[i].Project = cleanName(e.Project)
 			}
 		}
-		if err := s.PutDays(id, b.Name, b.Days); err != nil {
+		at, err := s.PutDays(id, b.Name, b.Days)
+		if err != nil {
 			failWith(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "instance": at.Instance, "syncs": at.Syncs})
 	}))
 
 	// Leaving the team and taking your time with you.

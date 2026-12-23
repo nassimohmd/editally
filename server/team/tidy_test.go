@@ -169,7 +169,7 @@ func TestTidyNeedsPasscode(t *testing.T) {
 	}
 }
 
-const undoTidy = `ALTER TABLE projects DROP COLUMN archived; ALTER TABLE names DROP COLUMN ignored; DROP TABLE ignored;`
+const undoTidy = `ALTER TABLE projects DROP COLUMN archived; ALTER TABLE names DROP COLUMN ignored; DROP TABLE ignored; ALTER TABLE devices DROP COLUMN syncs; DROP TABLE meta;`
 
 func TestUpgradeKeepsChoices(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v1.sqlite")

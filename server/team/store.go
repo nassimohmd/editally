@@ -66,6 +66,10 @@ func Open(path string) (*Store, error) {
 			norm    TEXT PRIMARY KEY,
 			through TEXT NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS meta (
+			key   TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);
 		CREATE INDEX IF NOT EXISTS totals_day ON totals (day);`)
 	if err != nil {
 		db.Close()
@@ -83,7 +87,15 @@ func Open(path string) (*Store, error) {
 func (s *Store) upgrade() error {
 	return s.tx(func(tx *sql.Tx) error {
 		var version int
-		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version >= 2 {
+		if err := tx.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version >= 3 {
+			return err
+		}
+		// Made once per database. It moves with the data, but a new server gets a new one.
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('instance', ?)`, randomHex(8)); err != nil {
+			return err
+		}
+		// syncs counts what each Mac has sent, so a Mac can tell when the server went back in time.
+		if _, err := tx.Exec(`ALTER TABLE devices ADD COLUMN syncs INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 3`); err != nil || version == 2 {
 			return err
 		}
 		// Columns first: grouping below reads all of them.
@@ -91,7 +103,7 @@ func (s *Store) upgrade() error {
 			ALTER TABLE projects ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
 			ALTER TABLE names ADD COLUMN ignored INTEGER NOT NULL DEFAULT 0;
 			CREATE TABLE ignored (word TEXT PRIMARY KEY COLLATE NOCASE);
-			PRAGMA user_version = 2`); err != nil || version == 1 {
+			`); err != nil || version == 1 {
 			return err
 		}
 		// named: someone chose the name on the dashboard, so grouping leaves it alone.
@@ -148,9 +160,23 @@ type Device struct {
 	LastSeen int64
 }
 
+// Position names the server's database and says how often this Mac has synced with it. Each
+// sync adds one. A Mac that gets another answer than it expects knows that the server's data
+// isn't what it was, after a restore from a backup for example, and sends all its days again.
+type Position struct {
+	Instance string `json:"instance"`
+	Syncs    int64  `json:"syncs"`
+}
+
+func position(tx *sql.Tx, where, id string) (p Position, err error) {
+	err = tx.QueryRow(`SELECT (SELECT value FROM meta WHERE key = 'instance'), syncs FROM devices WHERE `+where+` = ?`, id).
+		Scan(&p.Instance, &p.Syncs)
+	return p, err
+}
+
 // Join registers a Mac, or gives a Mac that joined before a new token. isNew tells the
 // Mac that the server has none of its time yet.
-func (s *Store) Join(machine, name string) (token string, isNew bool, err error) {
+func (s *Store) Join(machine, name string) (token string, isNew bool, at Position, err error) {
 	token = randomHex(32)
 	err = s.tx(func(tx *sql.Tx) error {
 		var revoked bool
@@ -159,6 +185,9 @@ func (s *Store) Join(machine, name string) (token string, isNew bool, err error)
 			isNew = true
 			_, err = tx.Exec(`INSERT INTO devices (id, machine, name, token_hash) VALUES (?, ?, ?, ?)`,
 				randomHex(4), machine, name, hash(token))
+			if err == nil {
+				at, err = position(tx, "machine", machine)
+			}
 			return err
 		}
 		if err != nil {
@@ -167,10 +196,13 @@ func (s *Store) Join(machine, name string) (token string, isNew bool, err error)
 		if revoked {
 			return ErrRevoked
 		}
-		_, err = tx.Exec(`UPDATE devices SET name = ?, token_hash = ? WHERE machine = ?`, name, hash(token), machine)
+		if _, err = tx.Exec(`UPDATE devices SET name = ?, token_hash = ? WHERE machine = ?`, name, hash(token), machine); err != nil {
+			return err
+		}
+		at, err = position(tx, "machine", machine)
 		return err
 	})
-	return token, isNew, err
+	return token, isNew, at, err
 }
 
 func (s *Store) DeviceByToken(token string) (string, error) {
@@ -227,8 +259,8 @@ type Entry struct {
 
 // PutDays replaces whole days for one Mac. Sending the same thing twice changes nothing,
 // and an empty day clears it. Days that aren't mentioned stay as they are.
-func (s *Store) PutDays(device, name string, days map[string][]Entry) error {
-	return s.tx(func(tx *sql.Tx) error {
+func (s *Store) PutDays(device, name string, days map[string][]Entry) (at Position, err error) {
+	err = s.tx(func(tx *sql.Tx) error {
 		// In date order, so new projects get their numbers and colours predictably.
 		order := make([]string, 0, len(days))
 		for d := range days {
@@ -258,9 +290,14 @@ func (s *Store) PutDays(device, name string, days map[string][]Entry) error {
 				}
 			}
 		}
-		_, err := tx.Exec(`UPDATE devices SET name = ?, last_seen = ? WHERE id = ?`, name, time.Now().Unix(), device)
+		if _, err := tx.Exec(`UPDATE devices SET name = ?, last_seen = ?, syncs = syncs + 1 WHERE id = ?`, name, time.Now().Unix(), device); err != nil {
+			return err
+		}
+		var err error
+		at, err = position(tx, "id", device)
 		return err
 	})
+	return at, err
 }
 
 // ensureName finds a home for a name the server hasn't seen: its shoot's project, or a new one.

@@ -25,6 +25,23 @@ final class TeamSync: ObservableObject {
         var token: String?
         var sent: Days = [:]
         var lastSync: Date?
+        /// Where the server was after the last sync. Nil with a server from before this existed.
+        var position: Position?
+        /// The server's data isn't what it was, so everything has to go again.
+        var resend: Bool?
+    }
+
+    /// Names the server's database and counts this Mac's syncs with it; each sync adds one.
+    struct Position: Codable, Equatable { var instance: String; var syncs: Int }
+
+    /// The fields older servers don't send are optional.
+    private struct Reply: Decodable {
+        var token: String?, new: Bool?
+        var instance: String?, syncs: Int?
+        var position: Position? {
+            guard let instance, let syncs else { return nil }
+            return Position(instance: instance, syncs: syncs)
+        }
     }
 
     struct Failure: LocalizedError {
@@ -143,20 +160,29 @@ final class TeamSync: ObservableObject {
         let newName = Self.clean(newName)
         guard !newName.isEmpty else { throw Failure(errorDescription: "Enter your name.") }
 
-        struct Reply: Decodable { var token: String; var new: Bool }
         let data = try await send("POST", "api/sync/join", to: base, token: nil,
                                   body: ["teamKey": teamKey.trimmingCharacters(in: .whitespacesAndNewlines),
                                          "machine": machine, "name": newName])
-        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data), let token = reply.token, let isNew = reply.new else {
             throw Failure(errorDescription: "That address isn't a Trimtime team server.")
         }
-        // A server that knows this Mac still has its time; a new one has none of it.
-        if reply.new || saved.server != base.absoluteString {
+        // A server that knows this Mac still has its time; a new one has none of it. The instance ID
+        // tells whether it is the same server, also when it moved to another address.
+        let isSame: Bool
+        if let old = saved.position, let here = reply.position {
+            isSame = old.instance == here.instance
+            if isSame, old.syncs != here.syncs { saved.resend = true }
+        } else {
+            isSame = saved.server == base.absoluteString
+        }
+        if isNew || !isSame {
             saved.sent = [:]
+            saved.resend = nil
             defaults.set(Self.day(Date()), forKey: "teamJoinedDay")
         }
         saved.server = base.absoluteString
-        saved.token = reply.token
+        saved.token = token
+        saved.position = reply.position
         saved.lastSync = nil
         save()
         defaults.set(newName, forKey: "teamName")
@@ -202,14 +228,23 @@ final class TeamSync: ObservableObject {
 
         let now = Self.dailyTotals(store.sessions(from: .distantPast, to: .distantFuture),
                                    hidden: hiddenProjects, privateWords: privateWords, since: sharesHistory ? nil : joinedDay)
-        let changed = Self.changes(from: saved.sent, to: now)
         let sentName = name
         status = .syncing
         do {
-            let days = changed.mapValues { $0.map { ["project": $0.key, "seconds": $0.value] as [String: Any] } }
-            _ = try await send("PUT", "api/sync/days", to: base, token: token, body: ["name": sentName, "days": days])
-            guard saved.token == token else { return }   // left the team meanwhile
-            for (day, projects) in changed { saved.sent[day] = projects.isEmpty ? nil : projects }
+            // Once, and a second time with everything if the server turns out to have lost some of it.
+            for _ in 1...2 {
+                let everything = saved.resend == true
+                let changed = Self.changes(from: saved.sent, to: now, everything: everything)
+                let days = changed.mapValues { $0.map { ["project": $0.key, "seconds": $0.value] as [String: Any] } }
+                let data = try await send("PUT", "api/sync/days", to: base, token: token, body: ["name": sentName, "days": days])
+                guard saved.token == token else { return }   // left the team meanwhile
+                let here = (try? JSONDecoder().decode(Reply.self, from: data))?.position
+                for (day, projects) in changed { saved.sent[day] = projects.isEmpty ? nil : projects }
+                saved.resend = !everything && Self.lostData(before: saved.position, after: here) ? true : nil
+                saved.position = here
+                if saved.resend == nil { break }
+                save()   // remembered, in case the second one fails
+            }
             saved.lastSync = Date()
             save()
             failures = 0
@@ -308,9 +343,16 @@ final class TeamSync: ObservableObject {
             .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    /// The days to send: new or different ones, and an empty one for each day that is gone.
-    nonisolated static func changes(from old: Days, to new: Days) -> Days {
-        var out = new.filter { old[$0.key] != $0.value }
+    /// Whether the server's data was replaced since the last sync, by a restored backup for example.
+    /// A reply that got lost on the way looks the same; sending everything again does no harm.
+    nonisolated static func lostData(before: Position?, after: Position?) -> Bool {
+        guard let before, let after else { return false }
+        return after.instance != before.instance || after.syncs != before.syncs + 1
+    }
+
+    /// The days to send: new or different ones (or all), and an empty one for each day that is gone.
+    nonisolated static func changes(from old: Days, to new: Days, everything: Bool = false) -> Days {
+        var out = everything ? new : new.filter { old[$0.key] != $0.value }
         for day in old.keys where new[day] == nil { out[day] = [:] }
         return out
     }

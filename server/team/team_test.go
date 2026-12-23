@@ -365,3 +365,70 @@ func TestUpgradeGroupsExisting(t *testing.T) {
 		s.Close()
 	}
 }
+
+// A Mac can tell from the instance ID and the count of its syncs that the server's data isn't
+// what it was.
+func TestInstanceAndSyncCount(t *testing.T) {
+	type reply struct {
+		Token, Instance string
+		Syncs           int64
+	}
+	e := setup(t)
+	call := func(method, path, token string, body any) (r reply) {
+		t.Helper()
+		if err := json.Unmarshal([]byte(e.do(http.DefaultClient, method, e.sync.URL+path, token, body, 200)), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	who := map[string]string{"teamKey": cfg.TeamKey, "machine": "a" + strings.Repeat("0", 16), "name": "Lina"}
+	joined := call("POST", "/api/sync/join", "", who)
+	if len(joined.Instance) != 16 || joined.Syncs != 0 {
+		t.Fatalf("%+v", joined)
+	}
+	put := func() reply {
+		return call("PUT", "/api/sync/days", joined.Token, map[string]any{"name": "Lina", "days": map[string][]Entry{"2026-12-17": {{"Hotel", 60}}}})
+	}
+	if r := put(); r.Syncs != 1 || r.Instance != joined.Instance {
+		t.Fatalf("%+v", r)
+	}
+
+	// Tonight's backup, more work, and then the backup is put back.
+	copied := filepath.Join(t.TempDir(), "team.sqlite")
+	if _, err := e.store.db.Exec(`VACUUM INTO ?`, copied); err != nil {
+		t.Fatal(err)
+	}
+	put()
+	if r := put(); r.Syncs != 3 {
+		t.Fatalf("%+v", r)
+	}
+	restored, err := Open(copied)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	srv := httptest.NewServer(SyncHandler(restored, cfg))
+	defer srv.Close()
+	e.sync.Close()
+	e.sync = srv
+	if r := put(); r.Syncs != 2 || r.Instance != joined.Instance { // the Mac expects 4
+		t.Fatalf("a restored server should be the same one, but behind: %+v", r)
+	}
+	// Joining again keeps the count.
+	if r := call("POST", "/api/sync/join", "", who); r.Syncs != 2 || r.Instance != joined.Instance {
+		t.Fatalf("%+v", r)
+	}
+
+	// Another server has another ID.
+	if other := setup(t); other.instance() == joined.Instance {
+		t.Fatal("two servers with one instance ID")
+	}
+}
+
+func (e *env) instance() (id string) {
+	e.t.Helper()
+	if err := e.store.db.QueryRow(`SELECT value FROM meta WHERE key = 'instance'`).Scan(&id); err != nil {
+		e.t.Fatal(err)
+	}
+	return id
+}

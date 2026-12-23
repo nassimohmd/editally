@@ -1,0 +1,19 @@
+name: trimtime
+services:
+  trimtime:
+    build: .
+    container_name: trimtime
+    restart: unless-stopped
+    ports:
+      - "8092:8092" # sync, for the Macs. Keep it on your network or Tailscale.
+      - "8093:8093" # the dashboard and the AI connector. The only port to publish.
+    environment:
+      TEAM_KEY: ${TEAM_KEY:?Set TEAM_KEY in the .env file next to this file}
+      DASHBOARD_PASSCODE: ${DASHBOARD_PASSCODE:?Set DASHBOARD_PASSCODE in the .env file}
+      AI_KEY: ${AI_KEY:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - data:/data # Everything lives here. A volume, because SQLite is unreliable in shared Windows folders.
+
+volumes:
+  data:

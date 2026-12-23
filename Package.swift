@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Editally",
+    name: "Trimtime",
     platforms: [.macOS(.v13)],
     targets: [
         .executableTarget(
-            name: "Editally",
-            path: "Sources/Editally",
+            name: "Trimtime",
+            path: "Sources/Trimtime",
             linkerSettings: [.linkedLibrary("sqlite3")]
         )
     ]

@@ -6,3 +6,5 @@ spike/editor-probe
 _to_delete/
 v2/
 spike/probe-log.txt
+Vendor/
+releases/

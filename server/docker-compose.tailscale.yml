@@ -1,0 +1,30 @@
+# Optional: publishes the dashboard and the AI connector as https://trimtime.<your-tailnet>.ts.net
+# through a small Tailscale device of their own (Tailscale Funnel). Sync (8092) stays private.
+#
+#   docker compose -f docker-compose.yml -f docker-compose.tailscale.yml up -d --build
+#
+# Sign the device in first. The container gives up after a minute and makes a new link each time,
+# so either put a TS_AUTHKEY in .env, or run this, open its link, and then run the command above:
+#
+#   docker run --rm -it -v trimtime_trimtime-ts-state:/var/lib/tailscale tailscale/tailscale sh -c "tailscaled --tun=userspace-networking --statedir=/var/lib/tailscale & sleep 3; tailscale up --hostname=trimtime"
+services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: trimtime-ts
+    # No `hostname: trimtime` here: Docker would then point that name at this container, not the server.
+    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      TS_HOSTNAME: trimtime
+      TS_USERSPACE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+    volumes:
+      - trimtime-ts-state:/var/lib/tailscale
+      - ./tailscale:/config:ro
+    depends_on:
+      - trimtime
+
+volumes:
+  trimtime-ts-state:

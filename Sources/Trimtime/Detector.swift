@@ -2,19 +2,41 @@ import AppKit
 import ApplicationServices
 import Darwin
 
-/// The editors we track. Matching is by bundle ID prefix, because helper
-/// processes (AutoFill, Open/Save panels) borrow the editor's display name.
-enum Editor: String, CaseIterable {
+/// The apps we track. Matching is by bundle ID prefix, because Adobe stamps the release
+/// year into theirs (`com.adobe.PremierePro.26`) and helper processes (AutoFill,
+/// Open/Save panels) borrow the app's display name.
+/// `rawValue` is stored in the database; never rename one.
+enum Editor: String, CaseIterable, Identifiable {
     case resolve = "DaVinci Resolve"
     case premiere = "Premiere Pro"
     case afterEffects = "After Effects"
+    case photoshop = "Photoshop"
+    case lightroomClassic = "Lightroom Classic"
+    case lightroom = "Lightroom"
 
-    static func match(_ app: NSRunningApplication) -> Editor? {
-        let bid = (app.bundleIdentifier ?? "").lowercased()
-        if bid.hasPrefix("com.blackmagic-design.davinciresolve") { return .resolve }
-        if bid.hasPrefix("com.adobe.premierepro") { return .premiere }
-        if bid.hasPrefix("com.adobe.aftereffects") { return .afterEffects }
-        return nil
+    var id: String { rawValue }
+
+    var bundleIDPrefix: String {
+        switch self {
+        case .resolve: return "com.blackmagic-design.davinciresolve"
+        case .premiere: return "com.adobe.premierepro"
+        case .afterEffects: return "com.adobe.aftereffects"
+        case .photoshop: return "com.adobe.photoshop"
+        case .lightroomClassic: return "com.adobe.lightroomclassic"
+        case .lightroom: return "com.adobe.lightroomcc"
+        }
+    }
+
+    /// Background companions Adobe installs next to the real apps. They share the
+    /// bundle ID prefix but are never the app you're working in.
+    private static let companionMarkers = ["renderengine", "helper", "crashreporter"]
+
+    static func match(_ app: NSRunningApplication) -> Editor? { match(bundleID: app.bundleIdentifier) }
+
+    static func match(bundleID: String?) -> Editor? {
+        let bid = (bundleID ?? "").lowercased()
+        guard !bid.isEmpty, !companionMarkers.contains(where: { bid.contains($0) }) else { return nil }
+        return allCases.first { bid.hasPrefix($0.bundleIDPrefix) }
     }
 
     var shortName: String {
@@ -22,10 +44,66 @@ enum Editor: String, CaseIterable {
         case .resolve: return "Resolve"
         case .premiere: return "Premiere"
         case .afterEffects: return "After Effects"
+        case .photoshop: return "Photoshop"
+        case .lightroomClassic: return "Lightroom Classic"
+        case .lightroom: return "Lightroom"
+        }
+    }
+
+    /// Premiere and After Effects projects are read through the Accessibility API.
+    var needsAccessibility: Bool { self == .premiere || self == .afterEffects }
+
+    /// Photoshop and Lightroom are tracked as time in the app, not per document.
+    var tracksAppOnly: Bool { self == .photoshop || self == .lightroomClassic || self == .lightroom }
+
+    /// Stable identifier, used as the project key for apps tracked as a whole.
+    var iconName: String {
+        switch self {
+        case .resolve: return "resolve"
+        case .premiere: return "premiere"
+        case .afterEffects: return "aftereffects"
+        case .photoshop: return "photoshop"
+        case .lightroomClassic: return "lightroom-classic"
+        case .lightroom: return "lightroom"
         }
     }
 
     static func shortName(for raw: String) -> String { Editor(rawValue: raw)?.shortName ?? raw }
+
+    // MARK: Installed apps
+
+    private static var installedCache: Set<Editor>?
+
+    /// Whether the app is in /Applications or ~/Applications, or one folder below
+    /// (Adobe nests its apps: /Applications/Adobe Premiere Pro 2026/…). Scanned once.
+    var isInstalled: Bool { Editor.installed().contains(self) }
+
+    static func installed() -> Set<Editor> {
+        if let installedCache { return installedCache }
+        let fm = FileManager.default
+        var bundles: [String] = []
+        for root in ["/Applications", ("~/Applications" as NSString).expandingTildeInPath] {
+            guard let entries = try? fm.contentsOfDirectory(atPath: root) else { continue }
+            for entry in entries {
+                let path = (root as NSString).appendingPathComponent(entry)
+                if entry.hasSuffix(".app") {
+                    bundles.append(path)
+                } else if let nested = try? fm.contentsOfDirectory(atPath: path) {
+                    bundles += nested.filter { $0.hasSuffix(".app") }.map { (path as NSString).appendingPathComponent($0) }
+                }
+            }
+        }
+        var found = Set<Editor>()
+        for path in bundles {
+            guard let plist = NSDictionary(contentsOfFile: path + "/Contents/Info.plist"),
+                  let editor = match(bundleID: plist["CFBundleIdentifier"] as? String) else { continue }
+            found.insert(editor)
+        }
+        // A running app counts even if it lives somewhere unusual.
+        for app in NSWorkspace.shared.runningApplications { if let e = match(app) { found.insert(e) } }
+        installedCache = found
+        return found
+    }
 }
 
 struct DetectedProject: Equatable {
@@ -42,6 +120,8 @@ struct DetectedProject: Equatable {
 struct Detection: Equatable {
     var editor: Editor
     var project: DetectedProject?
+    /// Why the project couldn't be read, when we know. Shown as one quiet line in the menu.
+    var problem: String?
 }
 
 enum Detector {
@@ -66,10 +146,21 @@ enum Detector {
               let editor = Editor.match(app) else { return nil }
         let pid = app.processIdentifier
         switch editor {
-        case .resolve: return Detection(editor: editor, project: resolveProject(pid: pid))
-        case .premiere: return Detection(editor: editor, project: adobeProject(pid: pid, ext: "prproj"))
-        case .afterEffects: return Detection(editor: editor, project: adobeProject(pid: pid, ext: "aep"))
+        case .resolve:
+            return resolveDetection(pid: pid)
+        case .premiere, .afterEffects:
+            let project = adobeProject(pid: pid, ext: editor == .premiere ? "prproj" : "aep")
+            let problem = project == nil && !accessibilityTrusted(prompt: false)
+                ? "Accessibility is off, so \(editor.shortName)'s project can't be read" : nil
+            return Detection(editor: editor, project: project, problem: problem)
+        case .photoshop, .lightroomClassic, .lightroom:
+            return Detection(editor: editor, project: appProject(editor))
         }
+    }
+
+    /// Photoshop and Lightroom: one project per app.
+    static func appProject(_ editor: Editor) -> DetectedProject {
+        DetectedProject(key: "app:" + editor.iconName, name: editor.rawValue, nameOnly: false)
     }
 
     // MARK: Resolve
@@ -79,19 +170,40 @@ enum Detector {
         "", "DaVinci Resolve", "DaVinci Resolve Studio", "Project Manager", "Preferences",
     ]
 
+    /// Resolve's placeholder project. It appears briefly while another project loads or a
+    /// modal task runs, and after a project is closed, so it never counts as a project.
+    static func isUntitledResolveProject(_ name: String) -> Bool {
+        name.range(of: #"^Untitled Project( \d+)?$"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func resolveDetection(pid: pid_t) -> Detection {
+        let files = openFilePaths(pid: pid)
+        let project = resolveProject(pid: pid, openFiles: files)
+        var problem: String?
+        if project == nil && files.isEmpty && !accessibilityTrusted(prompt: false) {
+            problem = "Can't read Resolve's open project. Allowing Accessibility may help"
+        }
+        return Detection(editor: .resolve, project: project, problem: problem)
+    }
+
     /// Resolve keeps the open project's Project.db open; its folder name is the project name.
     /// The window title is checked first: when it says "Project Manager", no project counts as open.
-    static func resolveProject(pid: pid_t) -> DetectedProject? {
+    static func resolveProject(pid: pid_t, openFiles: [String]) -> DetectedProject? {
         let titles = windowTitles(pid: pid)
         let focused = focusedWindowTitle(pid: pid)
         if let focused, focused == "Project Manager" { return nil }
 
-        for path in openFilePaths(pid: pid) where path.hasSuffix("/Project.db") && path.contains("/Projects/") {
-            let folder = (path as NSString).deletingLastPathComponent
+        let folders = openFiles.filter { $0.hasSuffix("/Project.db") && $0.contains("/Projects/") }
+            .map { ($0 as NSString).deletingLastPathComponent }
+        if !folders.isEmpty {
+            // While a project loads, Resolve can have the placeholder open as well; skip it.
+            guard let folder = folders.first(where: { !isUntitledResolveProject(($0 as NSString).lastPathComponent) })
+            else { return nil }
             return DetectedProject(key: "resolve:" + folder, name: (folder as NSString).lastPathComponent, nameOnly: false)
         }
         let candidates = [focused].compactMap { $0 } + titles
         if let title = candidates.first(where: { !resolveNonProjectTitles.contains($0) }) {
+            if isUntitledResolveProject(title) { return nil }
             return DetectedProject(key: "resolve-title:" + title, name: title, nameOnly: true)
         }
         return nil

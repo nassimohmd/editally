@@ -52,13 +52,7 @@ final class Store {
 
     init() throws {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = support.appendingPathComponent("Editally", isDirectory: true)
-        // One-time move of history from the app's working name, EditorTime.
-        let legacy = support.appendingPathComponent("EditorTime", isDirectory: true)
-        if !FileManager.default.fileExists(atPath: dir.path),
-           FileManager.default.fileExists(atPath: legacy.path) {
-            try? FileManager.default.moveItem(at: legacy, to: dir)
-        }
+        let dir = support.appendingPathComponent("Trimtime", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         url = dir.appendingPathComponent("tracker.sqlite")
         guard sqlite3_open(url.path, &db) == SQLITE_OK else {
@@ -86,8 +80,54 @@ final class Store {
             );
             INSERT OR IGNORE INTO projects (key, editor, name, last_seen)
                 SELECT project_key, MAX(editor), MAX(project_name), MAX(end) FROM sessions GROUP BY project_key;
-            UPDATE projects SET archived = 1 WHERE key LIKE '%#none';
+            CREATE TABLE IF NOT EXISTS imports (source TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
             """)
+        for name in ["EditorTime", "Editally"] {
+            do { try importHistory(from: support.appendingPathComponent(name, isDirectory: true), named: name) } catch {
+                NSLog("Trimtime could not import \(name): \(error.localizedDescription)")
+                importProblem = "Your \(name) history couldn't be brought over yet. It's safe where it is; Trimtime tries again next time it opens."
+            }
+        }
+        try exec("UPDATE projects SET archived = 1 WHERE key LIKE '%#none'")
+    }
+
+    /// Set when history from an earlier version couldn't be read.
+    private(set) var importProblem: String?
+
+    /// Copies history from one of the app's earlier names. The old folder is only read, so it stays
+    /// as a backup. Each session comes over once, and time that is already here is never added twice.
+    private func importHistory(from folder: URL, named source: String) throws {
+        let files = FileManager.default
+        let old = folder.appendingPathComponent("tracker.sqlite")
+        guard files.fileExists(atPath: old.path) else { return }
+        let icons = folder.appendingPathComponent("Icons"), ours = url.deletingLastPathComponent().appendingPathComponent("Icons")
+        if files.fileExists(atPath: icons.path), !files.fileExists(atPath: ours.path) { try? files.copyItem(at: icons, to: ours) }
+
+        func quoted(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "''") + "'" }
+        try exec("ATTACH \(quoted(old.path)) AS old")
+        defer { try? exec("DETACH old") }
+        var last: Int64 = 0
+        run("SELECT last_id FROM imports WHERE source = ?", [source]) { last = sqlite3_column_int64($0, 0) }
+        do {
+            try exec("""
+                BEGIN IMMEDIATE;
+                INSERT INTO main.projects (key, editor, name, display_name, merged_into, archived, last_seen)
+                    SELECT key, editor, name, display_name, merged_into, archived, last_seen FROM old.projects
+                    WHERE \(last) = 0 OR key IN (SELECT project_key FROM old.sessions WHERE id > \(last))
+                    ON CONFLICT(key) DO UPDATE SET display_name = COALESCE(display_name, excluded.display_name);
+                INSERT INTO main.sessions (editor, project_key, project_name, start, end)
+                    SELECT o.editor, o.project_key, o.project_name, o.start, o.end FROM old.sessions o
+                    WHERE o.id > \(last) AND NOT EXISTS
+                        (SELECT 1 FROM main.sessions s WHERE s.start < o.end AND s.end > o.start)
+                    ORDER BY o.start;
+                INSERT OR REPLACE INTO main.imports
+                    SELECT \(quoted(source)), MAX(\(last), COALESCE((SELECT MAX(id) FROM old.sessions), 0));
+                COMMIT
+                """)
+        } catch {
+            try? exec("ROLLBACK")
+            throw error
+        }
     }
 
     deinit { sqlite3_close(db) }
@@ -107,7 +147,7 @@ final class Store {
     private func run(_ sql: String, _ args: [Any?] = [], row: ((OpaquePointer?) -> Void)? = nil) {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
-            NSLog("Editally SQL error: \(String(cString: sqlite3_errmsg(db))) in \(sql)")
+            NSLog("Trimtime SQL error: \(String(cString: sqlite3_errmsg(db))) in \(sql)")
             return
         }
         defer { sqlite3_finalize(stmt) }

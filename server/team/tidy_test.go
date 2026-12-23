@@ -64,9 +64,16 @@ func TestDelete(t *testing.T) {
 	if h := p["Harbour"]; h.AllTime != 340 || strings.Join(h.People, " ") != "Ana Ben" {
 		t.Fatalf("%+v", h)
 	}
-	e.post("/api/projects/delete", map[string]any{"ids": []int64{p["Harbour"].ID, 999}}, 404)
+	e.post("/api/projects/delete", map[string]any{"ids": []int64{p["Harbour"].ID, 999}, "confirm": "delete 2"}, 404)
 	e.seconds("Harbour", 340) // all or nothing
-	e.post("/api/projects/delete", map[string]any{"ids": []int64{p["Harbour"].ID, p["Lantern"].ID, p["Mosaic"].ID}}, 200)
+	// Deleting takes a second step, which has to say how many are going.
+	three := []int64{p["Harbour"].ID, p["Lantern"].ID, p["Mosaic"].ID}
+	for _, confirm := range []string{"", "yes", "delete", "delete 2"} {
+		e.post("/api/projects/delete", map[string]any{"ids": three, "confirm": confirm}, 400)
+	}
+	e.post("/api/projects/delete", map[string]any{"ids": three[:1]}, 400)
+	e.seconds("Harbour", 340)
+	e.post("/api/projects/delete", map[string]any{"ids": three, "confirm": " Delete 3 "}, 200)
 	// Sending the same days again, or joining later with them, doesn't bring it back.
 	e.push(ana, "Ana", old, 200)
 	e.push(e.join("c", "Cy"), "Cy", old, 200)

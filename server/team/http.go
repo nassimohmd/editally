@@ -18,7 +18,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -41,6 +40,10 @@ type Config struct {
 	TeamKey  string // Macs join with this
 	Passcode string // opens the dashboard
 	AIKey    string // opens the AI connector; empty turns it off
+
+	// TrustedProxy is the host name of the Tailscale container that publishes the dashboard.
+	// Only its word is taken for where a visitor comes from (see limit.go).
+	TrustedProxy string
 }
 
 func (c Config) Check() error {
@@ -106,36 +109,12 @@ func cleanName(s string) string {
 	return s
 }
 
-// limiter refuses everyone for a while after too many wrong keys, so none can be guessed.
-type limiter struct {
-	mu       sync.Mutex
-	failures []time.Time
-}
-
-func (l *limiter) locked() bool {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	keep := l.failures[:0]
-	for _, t := range l.failures {
-		if time.Since(t) < failureWindow {
-			keep = append(keep, t)
-		}
-	}
-	l.failures = keep
-	return len(keep) >= maxFailures
-}
-
-func (l *limiter) fail() {
-	l.mu.Lock()
-	l.failures = append(l.failures, time.Now())
-	l.mu.Unlock()
-}
-
 // MARK: Sync, for the Macs (private port)
 
 func SyncHandler(s *Store, cfg Config) http.Handler {
 	mux := http.NewServeMux()
 	var wrong limiter
+	from := newVisitors("") // nothing stands between the Macs and this port
 
 	mux.HandleFunc("GET /api/sync/health", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"app": "trimtime"})
@@ -146,12 +125,11 @@ func SyncHandler(s *Store, cfg Config) http.Handler {
 		if !readJSON(w, r, 4096, &b) {
 			return
 		}
-		if wrong.locked() {
+		switch wrong.check(from.address(r), same(strings.TrimSpace(b.TeamKey), cfg.TeamKey)) {
+		case lockedOut:
 			fail(w, http.StatusTooManyRequests, "Too many wrong team keys. Try again in 15 minutes.")
 			return
-		}
-		if !same(strings.TrimSpace(b.TeamKey), cfg.TeamKey) {
-			wrong.fail()
+		case wrongKey:
 			fail(w, http.StatusForbidden, "That’s not the team key.")
 			return
 		}
@@ -285,6 +263,7 @@ func (g *gate) open(r *http.Request) bool {
 func WebHandler(s *Store, cfg Config, secret []byte) http.Handler {
 	mux := http.NewServeMux()
 	g := newGate(cfg.Passcode, secret)
+	from := newVisitors(cfg.TrustedProxy)
 	static, _ := fs.Sub(webFiles, "web")
 	files := http.FileServerFS(static)
 
@@ -301,12 +280,11 @@ func WebHandler(s *Store, cfg Config, secret []byte) http.Handler {
 		if !readJSON(w, r, 1024, &b) {
 			return
 		}
-		if g.locked() {
+		switch g.check(from.address(r), same(strings.TrimSpace(b.Passcode), g.passcode)) {
+		case lockedOut:
 			fail(w, http.StatusTooManyRequests, "Too many wrong passcodes. Try again in 15 minutes.")
 			return
-		}
-		if !same(strings.TrimSpace(b.Passcode), g.passcode) {
-			g.fail()
+		case wrongKey:
 			fail(w, http.StatusForbidden, "That’s not the team passcode.")
 			return
 		}
@@ -458,9 +436,15 @@ func WebHandler(s *Store, cfg Config, secret []byte) http.Handler {
 	}))
 	mux.HandleFunc("POST /api/projects/delete", signedIn(func(w http.ResponseWriter, r *http.Request) {
 		var b struct {
-			IDs []int64 `json:"ids"`
+			IDs     []int64 `json:"ids"`
+			Confirm string  `json:"confirm"`
 		}
 		if !readJSON(w, r, 64<<10, &b) {
+			return
+		}
+		// There is no way back from this, so the server insists on the second step too.
+		if !strings.EqualFold(cleanName(b.Confirm), deleteWords(len(b.IDs))) {
+			fail(w, http.StatusBadRequest, "Type “"+deleteWords(len(b.IDs))+"” to confirm.")
 			return
 		}
 		if err := s.Delete(b.IDs, time.Now().Format(dayLayout)); err != nil {
@@ -519,6 +503,15 @@ func WebHandler(s *Store, cfg Config, secret []byte) http.Handler {
 		addAI(mux, s, cfg.AIKey)
 	}
 	return securityHeaders(mux)
+}
+
+// deleteWords is what has to be typed to delete n projects. The number makes sure that
+// whoever types it knows how many are going.
+func deleteWords(n int) string {
+	if n == 1 {
+		return "delete"
+	}
+	return fmt.Sprintf("delete %d", n)
 }
 
 // csvText stops a spreadsheet from running a project name as a formula.

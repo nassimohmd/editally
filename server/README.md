@@ -56,7 +56,7 @@ The same name on two Macs counts as one project; capitals, spaces, dashes and un
 
 **Archive** hides: archived projects leave every page, total and AI answer. Their time still arrives, and they can be restored from **Archived** at the bottom of the Projects page. A new video from an archived shoot starts a project of its own, so new work is never hidden.
 
-**Delete** is for good: the time goes from the dashboard for everyone, and anyone with the passcode can do it. The Macs keep their own time, and sending it again doesn’t bring the project back. Work on a later day starts it again with only the new time.
+**Delete** is for good: the time goes from the dashboard for everyone, and anyone with the passcode can do it. It asks twice, and you have to type `delete` (or `delete 3` for three projects). The Macs keep their own time, and sending it again doesn’t bring the project back. Work on a later day starts it again with only the new time.
 
 **Are all Macs syncing?** The line at the foot of the dashboard says so. A Mac only counts as quiet after 3 days, so sleeping or being switched off over a weekend is fine.
 
@@ -89,6 +89,7 @@ lists the Macs. `revoke <id>` stops one from syncing, `allow <id>` lets it join 
 - **Move to another machine:** start the server there once with the same `.env`, stop it, run `docker cp ./backup/. trimtime:/data`, and start it.
 - **Update:** replace the files, keep `.env`, and run the start command again. `docker compose down -v` deletes all the data, so leave out the `-v`.
 - **Forgotten passcode:** change `DASHBOARD_PASSCODE` and start again. Everyone enters the new one.
+- **Too many wrong passcodes:** ten from one address lock that address out for 15 minutes, and nobody else. On Docker Desktop, everyone who opens the dashboard on the local network counts as one address; the published https address tells visitors apart.
 
 ## Tests
 

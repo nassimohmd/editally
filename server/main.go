@@ -56,6 +56,8 @@ func main() {
 		TeamKey:  env("TEAM_KEY", ""),
 		Passcode: env("DASHBOARD_PASSCODE", ""),
 		AIKey:    env("AI_KEY", ""),
+
+		TrustedProxy: env("TRUSTED_PROXY", ""),
 	}
 	if err := cfg.Check(); err != nil {
 		log.Fatal(err)

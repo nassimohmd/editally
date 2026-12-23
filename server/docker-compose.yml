@@ -12,6 +12,9 @@ services:
       DASHBOARD_PASSCODE: ${DASHBOARD_PASSCODE:?Set DASHBOARD_PASSCODE in the .env file}
       AI_KEY: ${AI_KEY:-}
       TZ: ${TZ:-UTC}
+      # The container that publishes the dashboard (docker-compose.tailscale.yml), if there is one. The
+      # server believes it about where a visitor comes from, to count wrong passcodes per address.
+      TRUSTED_PROXY: trimtime-ts
     volumes:
       - data:/data # Everything lives here. A volume, because SQLite is unreliable in shared Windows folders.
 

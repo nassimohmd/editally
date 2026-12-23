@@ -342,20 +342,32 @@ async function change(path, body) {
 
 const setArchived = (list, archived) => change('/api/projects/archive', { ids: list.map((p) => p.id), archived });
 
+/** Deleting is for good, so it takes two steps: read what goes, then type a word. The server insists on it too. */
 function deleteDialog(list) {
   const ids = list.map((p) => p.id);
   const time = D.time(list.reduce((a, p) => a + p.allTime, 0));
+  const words = list.length === 1 ? 'delete' : `delete ${list.length}`;
+  const typed = () => input.value.trim().replace(/\s+/g, ' ').toLowerCase() === words;
+  const input = el('input', { required: true, autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false',
+    oninput: () => { remove.disabled = !typed(); } });
+  const remove = el('button.btn.delete', { type: 'submit', disabled: true }, 'Delete for good');
+  const cancel = () => el('button.btn', { type: 'button', autofocus: true, onclick: () => box.d.close() }, 'Cancel');
+
+  const second = el('div', { hidden: true },
+    el('label.field', null, `Type “${words}” to confirm`, input), el('div.actions', null, cancel(), remove));
+  const first = el('div.actions', null,
+    !list[0].archived && el('button.plain.first', { type: 'button', onclick: () => { box.d.close(); setArchived(list, true); } }, 'Archive instead'),
+    cancel(),
+    el('button.btn', { type: 'button', onclick: () => { first.hidden = true; second.hidden = false; input.focus(); } }, 'Continue…'));
+
   const box = dialog(list.length === 1 ? `Delete ${list[0].name}?` : `Delete ${list.length} projects?`, el('form', { onsubmit: (e) => {
     e.preventDefault();
-    box.send('/api/projects/delete', { ids });
+    if (!second.hidden && typed()) box.send('/api/projects/delete', { ids, confirm: words });
   } },
   list.length > 1 && el('ul.merging', null, list.map((p) => el('li', null, dot(p), p.name))),
   el('p', null, `${time} will be removed from the dashboard for everyone. This can’t be undone.`),
   el('p', null, 'Time on people’s own Macs isn’t touched. If someone works on it again on a later day, it comes back with only the new time.'),
-  el('div.actions', null,
-    !list[0].archived && el('button.plain.first', { type: 'button', onclick: () => { box.d.close(); setArchived(list, true); } }, 'Archive instead'),
-    el('button.btn', { type: 'button', autofocus: true, onclick: () => box.d.close() }, 'Cancel'),
-    el('button.btn.delete', { type: 'submit' }, 'Delete'))));
+  first, second));
 }
 
 function mergeSeveralDialog(list) {

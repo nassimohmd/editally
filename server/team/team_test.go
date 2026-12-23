@@ -36,6 +36,11 @@ func setup(t *testing.T) *env {
 	return e
 }
 
+func jsonBody(v any) io.Reader {
+	b, _ := json.Marshal(v)
+	return bytes.NewReader(b)
+}
+
 // do sends a request, checks its status and returns the body.
 func (e *env) do(c *http.Client, method, url, token string, body any, want int) string {
 	e.t.Helper()

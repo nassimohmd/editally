@@ -14,6 +14,7 @@
 - **Works with free DaVinci Resolve.** Trimtime reads which project database Resolve has open, so it needs no scripting API and no Studio licence.
 - **Ignores idle time.** After a few minutes without keyboard or mouse input (2–30 min, your choice) the clock stops, and locking the screen stops it at once.
 - **Lets you tidy up.** Rename, merge, split and archive projects, and add, edit or delete sessions. Renames and merges never delete time.
+- **Add time by hand from the menu bar**, for calls, messages and work away from the Mac: pick a project, the minutes and the day. It counts like tracked time. The optional note stays on your Mac.
 - **Dashboard** for today, this week, this month or all time: total time, a projects donut with a breakdown, an activity chart (by hour, day or month), peak day and daily average.
 - **Quiet menu bar.** Just the icon by default. In Settings you can also show today's total: rounded (`2h`), full (`2h 05m`) or decimal (`2.1h`).
 - **Optional daily goal**, shown as progress in the menu.
@@ -59,7 +60,7 @@ Trimtime copies your history over the first time it opens, and leaves the old fo
 
 A team can run its own small server and see, on one web page, which projects its time goes into. It is about projects, not people: the dashboard shows no hours per person, no start or end times and no live status. It's off until you join in **Settings → Team sync** with the server's address and the team key.
 
-**What gets sent:** your name, and one total per project and day, like "Hotel Launch, 17 Dec, 2h". **What never leaves your Mac:** start and end times, breaks, apps and file paths.
+**What gets sent:** your name, and one total per project and day, like "Hotel Launch, 17 Dec, 2h". **What never leaves your Mac:** start and end times, breaks, notes, apps and file paths.
 
 To add everyone's time up without counting anything twice, the server keeps each Mac's daily totals separately. The dashboard, its CSV and the AI connector never show them per person, but whoever runs the server could read them in its database.
 

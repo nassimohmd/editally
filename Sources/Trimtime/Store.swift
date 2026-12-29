@@ -34,6 +34,10 @@ struct SessionRow: Identifiable, Hashable {
     var editor: String
     var start: Date
     var end: Date
+    /// Set, though maybe empty, on time added by hand. Its start and end are made up; only the
+    /// day and the length mean anything.
+    var note: String?
+    var isAdded: Bool { note != nil }
     var duration: TimeInterval { end.timeIntervalSince(start) }
 }
 
@@ -50,9 +54,10 @@ final class Store {
     /// SQL for the project a session counts towards, after merges.
     private static let effectiveKey = "COALESCE(p.merged_into, s.project_key)"
 
-    init() throws {
+    /// `directory` is only passed by tests.
+    init(directory: URL? = nil) throws {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = support.appendingPathComponent("Trimtime", isDirectory: true)
+        let dir = directory ?? support.appendingPathComponent("Trimtime", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         url = dir.appendingPathComponent("tracker.sqlite")
         guard sqlite3_open(url.path, &db) == SQLITE_OK else {
@@ -82,7 +87,10 @@ final class Store {
                 SELECT project_key, MAX(editor), MAX(project_name), MAX(end) FROM sessions GROUP BY project_key;
             CREATE TABLE IF NOT EXISTS imports (source TEXT PRIMARY KEY, last_id INTEGER NOT NULL);
             """)
-        for name in ["EditorTime", "Editally"] {
+        var hasNotes = false
+        run("SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'note'") { _ in hasNotes = true }
+        if !hasNotes { try exec("ALTER TABLE sessions ADD COLUMN note TEXT") }
+        for name in directory == nil ? ["EditorTime", "Editally"] : [] {
             do { try importHistory(from: support.appendingPathComponent(name, isDirectory: true), named: name) } catch {
                 NSLog("Trimtime could not import \(name): \(error.localizedDescription)")
                 importProblem = "Your \(name) history couldn't be brought over yet. It's safe where it is; Trimtime tries again next time it opens."
@@ -283,15 +291,29 @@ final class Store {
         var rows: [SessionRow] = []
         run("""
             SELECT s.id, s.project_key, \(Self.effectiveKey) AS k, s.editor, s.start, s.end,
-                   COALESCE((SELECT COALESCE(t.display_name, t.name) FROM projects t WHERE t.key = \(Self.effectiveKey)), s.project_name)
+                   COALESCE((SELECT COALESCE(t.display_name, t.name) FROM projects t WHERE t.key = \(Self.effectiveKey)), s.project_name), s.note
             FROM sessions s LEFT JOIN projects p ON p.key = s.project_key
             WHERE s.end > ? AND s.start < ? ORDER BY s.start
             """, [from, to]) { st in
             rows.append(SessionRow(id: sqlite3_column_int64(st, 0), rawKey: self.text(st, 1) ?? "",
                                    projectKey: self.text(st, 2) ?? "", projectName: self.text(st, 6) ?? "?",
-                                   editor: self.text(st, 3) ?? "", start: self.date(st, 4), end: self.date(st, 5)))
+                                   editor: self.text(st, 3) ?? "", start: self.date(st, 4), end: self.date(st, 5), note: self.text(st, 7)))
         }
         return rows
+    }
+
+    static let mostAddedMinutes = 600
+
+    /// Adds minutes to a project on a day, for work that wasn't tracked. They are placed so they
+    /// never cross midnight: up to now for today, from noon for an earlier day.
+    func addTime(minutes: Int, to project: ProjectInfo, on day: Date, note: String, now: Date = Date(), calendar: Calendar = .current) {
+        let length = TimeInterval(min(max(minutes, 1), Self.mostAddedMinutes) * 60)
+        let midnight = calendar.startOfDay(for: day)
+        var start = calendar.date(bySettingHour: 12, minute: 0, second: 0, of: midnight) ?? midnight
+        if calendar.isDate(day, inSameDayAs: now) { start = max(midnight, now.addingTimeInterval(-length)) }
+        run("INSERT INTO sessions (editor, project_key, project_name, start, end, note) VALUES (?, ?, ?, ?, ?, ?)",
+            [project.editor, project.key, project.detectedName, start, start.addingTimeInterval(length),
+             note.trimmingCharacters(in: .whitespacesAndNewlines)])
     }
 
     /// Adds a session by hand (time you forgot to track).
@@ -316,11 +338,12 @@ final class Store {
         iso.formatOptions = [.withInternetDateTime]
         iso.timeZone = .current
         func esc(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        var lines = ["editor,project,project_path,start,end,minutes"]
+        var lines = ["editor,project,project_path,start,end,minutes,added_by_hand,note"]
         for s in sessions(from: .distantPast, to: .distantFuture) {
             lines.append([esc(s.editor), esc(s.projectName), esc(s.projectKey),
                           iso.string(from: s.start), iso.string(from: s.end),
-                          String(format: "%.1f", s.duration / 60)].joined(separator: ","))
+                          String(format: "%.1f", s.duration / 60),
+                          s.isAdded ? "yes" : "", esc(s.note ?? "")].joined(separator: ","))
         }
         try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
     }

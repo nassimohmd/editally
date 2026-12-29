@@ -115,7 +115,7 @@ struct SessionsView: View {
                         .font(.system(size: 13)).foregroundStyle(.secondary)
                 }
             }
-            if period == .today, !model.rows.isEmpty { timeline }
+            if period == .today, !timed.isEmpty { timeline }
         }
         .card()
     }
@@ -148,11 +148,14 @@ struct SessionsView: View {
         }
     }
 
+    /// Sessions with real times; time added by hand has none.
+    private var timed: [SessionRow] { model.rows.filter { !$0.isAdded } }
+
     /// The day's sessions on a strip from the first hour worked to the last.
     private var timeline: some View {
         let cal = Calendar.current
-        let firstHour = cal.component(.hour, from: model.rows.map(\.start).min() ?? range.start)
-        let lastEnd = model.rows.map(\.end).max() ?? range.end
+        let firstHour = cal.component(.hour, from: timed.map(\.start).min() ?? range.start)
+        let lastEnd = timed.map(\.end).max() ?? range.end
         let lastHour = min(24, cal.component(.hour, from: lastEnd) + 1)
         let from = cal.date(bySettingHour: max(0, firstHour - 1), minute: 0, second: 0, of: range.start) ?? range.start
         let to = cal.date(byAdding: .hour, value: max(lastHour + 1, firstHour + 4), to: range.start) ?? range.end
@@ -162,7 +165,7 @@ struct SessionsView: View {
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.primary.opacity(0.06))
-                    ForEach(model.rows) { r in
+                    ForEach(timed) { r in
                         let x = max(0, r.start.timeIntervalSince(from)) / span * geo.size.width
                         let w = max(4, min(r.end, to).timeIntervalSince(max(r.start, from)) / span * geo.size.width)
                         RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -197,12 +200,15 @@ struct SessionsView: View {
                 HStack(spacing: 10) {
                     Dot(color: tracker.color(forProject: r.projectKey), size: 10)
                     Text(r.projectName).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    if let note = r.note, !note.isEmpty {
+                        Text(note).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).help(note)
+                    }
                 }
                 .padding(.vertical, 3)
             }
             TableColumn("App") { r in AppLogo(editor: r.editor, size: 16).foregroundStyle(.secondary) }.width(50)
-            TableColumn("Start") { r in Text(timeText(r.start)).monospacedDigit() }.width(showsDate ? 150 : 80)
-            TableColumn("End") { r in Text(r.end.formatted(.dateTime.hour().minute())).monospacedDigit() }.width(80)
+            TableColumn("Start") { r in Text(startText(r)).monospacedDigit() }.width(showsDate ? 150 : 80)
+            TableColumn("End") { r in Text(r.isAdded ? "" : r.end.formatted(.dateTime.hour().minute())).monospacedDigit() }.width(80)
             TableColumn("Duration") { r in Text(formatDuration(r.duration)).monospacedDigit() }.width(80)
             TableColumn("") { r in
                 if model.selection == r.id {
@@ -228,6 +234,11 @@ struct SessionsView: View {
         .overlay {
             if model.rows.isEmpty { Text("No sessions").foregroundStyle(.secondary) }
         }
+    }
+
+    private func startText(_ r: SessionRow) -> String {
+        guard r.isAdded else { return timeText(r.start) }
+        return showsDate ? r.start.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)) + ", added" : "Added"
     }
 
     private func timeText(_ date: Date) -> String {

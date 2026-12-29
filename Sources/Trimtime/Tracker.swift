@@ -166,6 +166,11 @@ final class Tracker: ObservableObject {
         TeamSync.shared.start(store: store)
     }
 
+    #if TESTS
+    /// Shows stored data without tracking anything.
+    init(preview store: Store) { self.store = store; refresh() }
+    #endif
+
     // MARK: The loop
 
     func tick() {

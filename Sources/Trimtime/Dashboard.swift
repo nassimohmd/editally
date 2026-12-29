@@ -97,7 +97,8 @@ struct DashboardStats {
                                                               editor: s.editor, seconds: 0)].seconds += secs
 
             // Split across bars, and across days for the peak and the average.
-            for i in buckets.indices where buckets[i].end > start && buckets[i].start < end {
+            // Time added by hand has no hour, so it stays out of the hourly chart.
+            for i in buckets.indices where !(period == .today && s.isAdded) && buckets[i].end > start && buckets[i].start < end {
                 buckets[i].seconds += min(end, buckets[i].end).timeIntervalSince(max(start, buckets[i].start))
             }
             var dayStart = cal.startOfDay(for: start)

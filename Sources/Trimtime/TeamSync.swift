@@ -327,7 +327,8 @@ final class TeamSync: ObservableObject {
                 from = to
             }
         }
-        return exact.mapValues { $0.mapValues { Int($0) }.filter { $0.value > 0 } }.filter { !$0.value.isEmpty }
+        // The server refuses more than a day per day, which added time could reach.
+        return exact.mapValues { $0.mapValues { min(86_400, Int($0)) }.filter { $0.value > 0 } }.filter { !$0.value.isEmpty }
     }
 
     /// Whole words only, so "art" doesn't match "Party". Capitals, accents and punctuation don't

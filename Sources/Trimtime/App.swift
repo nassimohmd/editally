@@ -38,7 +38,9 @@ struct MenuBarLabel: View {
     }
 }
 
+#if !TESTS
 @main
+#endif
 struct TrimtimeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var tracker = Tracker()
@@ -63,6 +65,7 @@ struct TrimtimeApp: App {
 
 struct MenuView: View {
     @EnvironmentObject var tracker: Tracker
+    private var adding = State(initialValue: false)
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -80,6 +83,8 @@ struct MenuView: View {
             }
             .font(.system(size: 13))
             .padding(.horizontal, 4)
+
+            addTime
 
             HStack(spacing: 8) {
                 Button {
@@ -104,6 +109,22 @@ struct MenuView: View {
         }
         .padding(16)
         .frame(width: 340)
+    }
+
+    // MARK: Adding time by hand
+
+    @ViewBuilder private var addTime: some View {
+        let projects = (tracker.store?.projects() ?? []).filter { !$0.archived && !TeamSync.isPlaceholder($0.key) }
+        if adding.wrappedValue {
+            AddTimeForm(projects: projects) { adding.wrappedValue = false }
+                .padding(.horizontal, 4)
+        } else {
+            Button { adding.wrappedValue = true } label: {
+                Text("Add minutes to a project…").font(.system(size: 13)).frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PillButtonStyle(fill: 0.08))
+            .disabled(projects.isEmpty)
+        }
     }
 
     private var divider: some View {
